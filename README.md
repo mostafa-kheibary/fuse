@@ -73,7 +73,7 @@ To use PostgreSQL, add `DATABASE_URL: postgres://user:password@host:5432/fuse` t
 `docker-compose.postgres.yml` shows a complete setup with a Postgres container). Behind HTTPS, also set
 `SECURE_COOKIES: "true"`.
 
-Image tags: `latest` and `X.Y.Z` / `X.Y` are releases, `edge` follows the `main` branch. Images are built for
+Image tags: `latest` and `edge` follow the `main` branch, `X.Y.Z` / `X.Y` are releases. Images are built for
 `linux/amd64` and `linux/arm64`.
 
 ## Features

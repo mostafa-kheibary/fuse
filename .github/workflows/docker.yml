@@ -1,8 +1,8 @@
 name: Docker
 
 # Builds the server image for linux/amd64 and linux/arm64 and pushes it to Docker Hub.
-#   push to main      -> :edge and :sha-<short>
-#   tag v1.2.3        -> :1.2.3, :1.2, :1 and :latest
+#   push to main      -> :latest, :edge and :sha-<short>
+#   tag v1.2.3        -> :1.2.3, :1.2 and :1
 #   pull request      -> build only (amd64), nothing is pushed
 #
 # One-time setup (repository settings):
@@ -114,7 +114,10 @@ jobs:
         id: meta
         with:
           images: ${{ env.IMAGE }}
+          # latest tracks main; release tags only add version tags.
+          flavor: latest=false
           tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
             type=edge,branch=main
             type=sha,enable=${{ github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}

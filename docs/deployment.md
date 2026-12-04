@@ -29,7 +29,7 @@ writable by uid 10001. The README has a one-command quick start.
 
 To build from this checkout instead, `docker compose up -d` uses `docker-compose.yml` (SQLite in the `fuse-data`
 volume); add `-f docker-compose.postgres.yml` to run with Postgres 17. The `Docker` GitHub workflow publishes the
-image: `edge` on every push to `main`, version tags and `latest` on every release tag.
+image: `latest` and `edge` on every push to `main`, version tags on every release tag.
 
 ## Operations
 - Health check: `GET /healthz`. Logs are structured; set `RUST_LOG=info`.
