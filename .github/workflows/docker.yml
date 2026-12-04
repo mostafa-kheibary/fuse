@@ -7,7 +7,7 @@ name: Docker
 #
 # One-time setup (repository settings):
 #   secrets   DOCKERHUB_USERNAME, DOCKERHUB_TOKEN (a Docker Hub access token with read/write scope)
-#   variable  DOCKERHUB_IMAGE, to push somewhere other than mostafakheibary/fuse
+#   variable  DOCKERHUB_IMAGE, to push somewhere other than m0si/fuse
 
 on:
   push:
@@ -28,7 +28,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'mostafakheibary/fuse' }}
+  IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'm0si/fuse' }}
 
 jobs:
   # Pull requests: make sure the image still builds. No registry login, no push.

@@ -15,7 +15,7 @@ they are listed under **Changed** with what you need to do.
   `cms plugin install` and the new `cms theme install`. Re-uploading an installed id upgrades it and keeps its
   data. Uploaded themes are built on the server.
 - `DELETE /api/v1/themes/:id` to remove an inactive theme.
-- Docker image for linux/amd64 and linux/arm64, published to Docker Hub as `mostafakheibary/fuse`.
+- Docker image for linux/amd64 and linux/arm64, published to Docker Hub as `m0si/fuse`.
 - npm packages: `@fuse-cms/cli` (the `cms` and `cms-server` binaries and the admin UI), `@fuse-cms/theme` and
   `@fuse-cms/theme-tooling`.
 - One-command releases: `npm run release -- <patch|minor|major>`.

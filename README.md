@@ -3,7 +3,7 @@
 A self-hosted CMS with a small Rust core, sandboxed Lua plugins and server-rendered Svelte themes.
 
 [![CI](https://github.com/mostafa-kheibary/fuse/actions/workflows/ci.yml/badge.svg)](https://github.com/mostafa-kheibary/fuse/actions/workflows/ci.yml)
-[![Docker](https://github.com/mostafa-kheibary/fuse/actions/workflows/docker.yml/badge.svg)](https://hub.docker.com/r/mostafakheibary/fuse)
+[![Docker](https://github.com/mostafa-kheibary/fuse/actions/workflows/docker.yml/badge.svg)](https://hub.docker.com/r/m0si/fuse)
 [![npm](https://img.shields.io/npm/v/@fuse-cms/cli?label=%40fuse-cms%2Fcli)](https://www.npmjs.com/package/@fuse-cms/cli)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -25,7 +25,7 @@ docker run -d --name fuse -p 3000:3000 \
   -v fuse-data:/app/data \
   -e ADMIN_EMAIL=you@example.com \
   -e ADMIN_PASSWORD=pick-a-long-password \
-  mostafakheibary/fuse:latest
+  m0si/fuse:latest
 ```
 
 Open **http://localhost:3000/admin** and sign in with the email and password you set. That is the whole setup:
@@ -43,7 +43,7 @@ What to do next:
 Upgrade to a newer version:
 
 ```bash
-docker pull mostafakheibary/fuse:latest
+docker pull m0si/fuse:latest
 docker rm -f fuse
 # then run the same `docker run` command again: your data is in the volume
 ```
@@ -54,7 +54,7 @@ docker rm -f fuse
 # compose.yaml
 services:
   fuse:
-    image: mostafakheibary/fuse:latest
+    image: m0si/fuse:latest
     ports: ["3000:3000"]
     environment:
       ADMIN_EMAIL: you@example.com

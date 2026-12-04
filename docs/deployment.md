@@ -23,7 +23,7 @@ Use real secrets (never the example passwords) via your orchestrator's secret st
 cms db migrate && cms start
 ```
 ## Docker
-The image `mostafakheibary/fuse` (linux/amd64 and linux/arm64) runs as a non-root user and keeps everything it
+The image `m0si/fuse` (linux/amd64 and linux/arm64) runs as a non-root user and keeps everything it
 writes in `/app/data`. Mount a named volume there (`-v fuse-data:/app/data`); a bind-mounted host folder must be
 writable by uid 10001. The README has a one-command quick start.
 
