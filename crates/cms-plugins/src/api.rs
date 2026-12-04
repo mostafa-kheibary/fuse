@@ -1,6 +1,6 @@
 //! The `cms` global exposed to Lua plugins. Every function checks the plugin's declared
 //! capabilities at call time, so the manifest is enforced at runtime and not just trusted.
-use crate::entity::EntityDef;
+use crate::entity::{Bind, EntityDef, Query};
 use crate::runtime::{JobDef, PluginCtx, RouteDef};
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Table, Value as LV};
 use serde_json::{Map, Number, Value};
@@ -303,15 +303,19 @@ fn install_routes(lua: &Lua, cms: &Table, ctx: &Arc<PluginCtx>) -> R<()> {
 
 // ---------------------------------------------------------------- entities / db
 
-fn run_db(ctx: &PluginCtx, sql: String, binds: Vec<Option<String>>) -> R<Vec<Value>> {
+fn run_db(ctx: &PluginCtx, ent: &EntityDef, (sql, binds): Query) -> R<Vec<Value>> {
     let host = ctx.host.as_ref().ok_or_else(|| rt("database is not available"))?;
     let pool = host.pool.clone();
     let dur = ctx.exec.remaining().max(Duration::from_millis(250));
     let res = host.handle.block_on(async move {
         tokio::time::timeout(dur, async move {
-            let mut q = sqlx::query_scalar::<_, Value>(&sql);
+            let mut q = sqlx::query(&sql);
             for b in binds {
-                q = q.bind(b);
+                q = match b {
+                    Bind::Text(s) => q.bind(s),
+                    Bind::Int(i) => q.bind(i),
+                    Bind::Float(f) => q.bind(f),
+                };
             }
             q.fetch_all(&pool).await
         })
@@ -324,7 +328,7 @@ fn run_db(ctx: &PluginCtx, sql: String, binds: Vec<Option<String>>) -> R<Vec<Val
             tracing::warn!(plugin = %ctx.id, error = %e, "plugin db error");
             Err(rt("database error"))
         }
-        Ok(Ok(rows)) => Ok(rows),
+        Ok(Ok(rows)) => Ok(rows.iter().map(|r| ent.row_to_json(r)).collect()),
     }
 }
 
@@ -418,16 +422,16 @@ fn make_entity_api(lua: &Lua, ctx: &Arc<PluginCtx>, ent: EntityDef) -> R<Table> 
     }
     op!("create", "database.write", |lua, c, e, args| {
         let data = obj(arg(lua, &args, 0)?, "data")?;
-        let (sql, binds) = e.insert_sql(&data).map_err(rt)?;
-        first(lua, run_db(&c, sql, binds)?)
+        let query = e.insert_sql(&data).map_err(rt)?;
+        first(lua, run_db(&c, &e, query)?)
     });
     op!("find_many", "database.read", |lua, c, e, args| {
-        let (sql, binds) = e.select_sql(&arg(lua, &args, 0)?, false).map_err(rt)?;
-        rows_to_lua(lua, run_db(&c, sql, binds)?)
+        let query = e.select_sql(&arg(lua, &args, 0)?, false).map_err(rt)?;
+        rows_to_lua(lua, run_db(&c, &e, query)?)
     });
     op!("find_one", "database.read", |lua, c, e, args| {
         let opts = arg(lua, &args, 0)?;
-        let (sql, binds) = if opts.is_object() && opts.get("where").is_some() || opts.is_null() {
+        let query = if opts.is_object() && opts.get("where").is_some() || opts.is_null() {
             e.select_sql(&opts, true).map_err(rt)?
         } else if opts.is_object() {
             // shorthand: find_one({title = "x"}) == find_one({where = {...}})
@@ -435,25 +439,25 @@ fn make_entity_api(lua: &Lua, ctx: &Arc<PluginCtx>, ent: EntityDef) -> R<Table> 
         } else {
             e.find_by_id_sql(&opts).map_err(rt)?
         };
-        first(lua, run_db(&c, sql, binds)?)
+        first(lua, run_db(&c, &e, query)?)
     });
     op!("find_by_id", "database.read", |lua, c, e, args| {
-        let (sql, binds) = e.find_by_id_sql(&arg(lua, &args, 0)?).map_err(rt)?;
-        first(lua, run_db(&c, sql, binds)?)
+        let query = e.find_by_id_sql(&arg(lua, &args, 0)?).map_err(rt)?;
+        first(lua, run_db(&c, &e, query)?)
     });
     op!("count", "database.read", |lua, c, e, args| {
-        let (sql, binds) = e.count_sql(&arg(lua, &args, 0)?).map_err(rt)?;
-        let rows = run_db(&c, sql, binds)?;
+        let query = e.count_sql(&arg(lua, &args, 0)?).map_err(rt)?;
+        let rows = run_db(&c, &e, query)?;
         Ok(rows.first().and_then(|r| r.get("count")).and_then(|n| n.as_i64()).map(LV::Integer).unwrap_or(LV::Integer(0)))
     });
     op!("update", "database.write", |lua, c, e, args| {
         let data = obj(arg(lua, &args, 1)?, "data")?;
-        let (sql, binds) = e.update_sql(&arg(lua, &args, 0)?, &data).map_err(rt)?;
-        first(lua, run_db(&c, sql, binds)?)
+        let query = e.update_sql(&arg(lua, &args, 0)?, &data).map_err(rt)?;
+        first(lua, run_db(&c, &e, query)?)
     });
     op!("delete", "database.write", |lua, c, e, args| {
-        let (sql, binds) = e.delete_sql(&arg(lua, &args, 0)?).map_err(rt)?;
-        Ok(LV::Boolean(!run_db(&c, sql, binds)?.is_empty()))
+        let query = e.delete_sql(&arg(lua, &args, 0)?).map_err(rt)?;
+        Ok(LV::Boolean(!run_db(&c, &e, query)?.is_empty()))
     });
     Ok(t)
 }
@@ -660,12 +664,7 @@ fn install_settings(lua: &Lua, cms: &Table, ctx: &Arc<PluginCtx>) -> R<()> {
                     let pool = h.pool.clone();
                     let k = setting_key(&c.id, &key);
                     h.handle
-                        .block_on(async move {
-                            sqlx::query_scalar::<_, Value>("SELECT value FROM settings WHERE key = $1")
-                                .bind(k)
-                                .fetch_optional(&pool)
-                                .await
-                        })
+                        .block_on(async move { cms_core::settings::get(&pool, &k).await })
                         .map_err(|e| {
                             tracing::warn!(plugin = %c.id, error = %e, "settings read failed");
                             rt("settings unavailable")
@@ -693,16 +692,7 @@ fn install_settings(lua: &Lua, cms: &Table, ctx: &Arc<PluginCtx>) -> R<()> {
                     let pool = h.pool.clone();
                     let (k, vv) = (setting_key(&c.id, &key), v);
                     h.handle
-                        .block_on(async move {
-                            sqlx::query(
-                                "INSERT INTO settings (key, value) VALUES ($1, $2) \
-                                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
-                            )
-                            .bind(k)
-                            .bind(vv)
-                            .execute(&pool)
-                            .await
-                        })
+                        .block_on(async move { cms_core::settings::set(&pool, &k, &vv).await })
                         .map_err(|e| {
                             tracing::warn!(plugin = %c.id, error = %e, "settings write failed");
                             rt("settings unavailable")

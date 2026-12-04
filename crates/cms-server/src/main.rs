@@ -6,9 +6,15 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env()?;
     cms_core::telemetry::init(config.json_logs);
     std::fs::create_dir_all(config.media_dir())?;
+    // Uploaded plugins and themes live under DATA_DIR; leftovers of interrupted uploads are dropped.
+    let _ = std::fs::remove_dir_all(config.tmp_dir());
+    for dir in [config.plugins_dir(), config.themes_dir(), config.tmp_dir()] {
+        std::fs::create_dir_all(dir)?;
+    }
 
     let pool = cms_core::connect(&config).await?;
     cms_core::run_migrations(&pool).await?;
+    cms_core::ensure_admin(&pool).await?;
     if std::env::args().nth(1).as_deref() == Some("migrate") {
         tracing::info!("migrations applied");
         return Ok(());
@@ -28,9 +34,9 @@ async fn main() -> anyhow::Result<()> {
         pm.start();
     }
 
-    // Plugin-provided admin assets: /plugin-assets/<id>/<path> -> <PLUGINS_DIR>/<id>/assets/<path>
+    // Plugin-provided admin assets: /plugin-assets/<id>/<path> -> <DATA_DIR>/plugins/<id>/assets/<path>
     {
-        let plugins_dir = state.config.plugins_dir.clone();
+        let plugins_dir = state.config.plugins_dir();
         app = app.route(
             "/plugin-assets/:id/*path",
             axum::routing::get(move |axum::extract::Path((id, path)): axum::extract::Path<(String, String)>| {

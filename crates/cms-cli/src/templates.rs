@@ -106,7 +106,7 @@ end)
             );
             v.push(f(
                 "migrations/001_items.sql",
-                "-- Table names must be namespaced: plugin_{{id}}_<name>\nCREATE TABLE IF NOT EXISTS plugin_{{id}}_items (\n  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),\n  title TEXT NOT NULL,\n  done BOOLEAN NOT NULL DEFAULT FALSE,\n  created_at TIMESTAMPTZ NOT NULL DEFAULT now()\n);\n",
+                "-- Table names must be namespaced: plugin_{{id}}_<name>\n-- Portable SQL (SQLite and PostgreSQL): TEXT for ids, timestamps and JSON; BIGINT for integers and\n-- booleans (0/1). The plugin supplies ids and timestamps when it inserts rows.\n-- This is the table behind the `item` entity registered in main.lua.\nCREATE TABLE IF NOT EXISTS plugin_{{id}}_item (\n  id TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  done BIGINT NOT NULL DEFAULT 0,\n  created_at TEXT,\n  updated_at TEXT\n);\n",
             ));
             v
         }
@@ -305,11 +305,11 @@ pub fn theme_files() -> Files {
     vec![
         f(
             "theme.json",
-            "{\n  \"id\": \"{{id}}\",\n  \"name\": \"{{name}}\",\n  \"version\": \"0.1.0\",\n  \"description\": \"{{name}} theme\",\n  \"entry\": \"src/layouts/MainLayout.svelte\",\n  \"routes\": [\n    { \"path\": \"/\", \"page\": \"src/pages/Home.svelte\" },\n    { \"path\": \"/blog\", \"page\": \"src/pages/Blog.svelte\" },\n    { \"path\": \"/blog/:slug\", \"page\": \"src/pages/Article.svelte\" }\n  ]\n}\n",
+            "{\n  \"id\": \"{{id}}\",\n  \"name\": \"{{name}}\",\n  \"version\": \"0.1.0\",\n  \"description\": \"{{name}} theme\",\n  \"routes\": [\n    { \"pattern\": \"/\", \"page\": \"Home\" },\n    { \"pattern\": \"/blog\", \"page\": \"Blog\" },\n    { \"pattern\": \"/blog/:slug\", \"page\": \"Article\", \"preload\": [{ \"op\": \"get\", \"type\": \"article\", \"slug\": \"$slug\" }] }\n  ]\n}\n",
         ),
         f(
             "package.json",
-            "{\n  \"name\": \"{{id}}-theme\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"build\": \"vite build\", \"dev\": \"vite\" },\n  \"devDependencies\": { \"svelte\": \"^5\", \"vite\": \"^6\", \"@sveltejs/vite-plugin-svelte\": \"^5\" }\n}\n",
+            "{\n  \"name\": \"{{id}}-theme\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"build\": \"fuse-theme-build .\" },\n  \"devDependencies\": { \"@fuse-cms/theme-tooling\": \"^0.1.0\" }\n}\n",
         ),
         f(
             "src/layouts/MainLayout.svelte",
@@ -317,15 +317,15 @@ pub fn theme_files() -> Files {
         ),
         f(
             "src/pages/Home.svelte",
-            "<script>\n  import { cms } from \"@cms/theme\";\n  const title = cms.field(\"home.hero.title\", { label: \"Hero title\", type: \"text\", default: \"Welcome to {{name}}\" });\n  const subtitle = cms.field(\"home.hero.subtitle\", { label: \"Hero subtitle\", type: \"textarea\", default: \"Edit me in the theme editor.\" });\n</script>\n\n<section class=\"hero\">\n  <h1>{title.value}</h1>\n  <p>{subtitle.value}</p>\n</section>\n",
+            "<script>\n  import { cms } from \"@fuse-cms/theme\";\n  const title = cms.field(\"home.hero.title\", { label: \"Hero title\", type: \"text\", default: \"Welcome to {{name}}\" });\n  const subtitle = cms.field(\"home.hero.subtitle\", { label: \"Hero subtitle\", type: \"textarea\", default: \"Edit me in the theme editor.\" });\n</script>\n\n<section class=\"hero\">\n  <h1>{title.value}</h1>\n  <p>{subtitle.value}</p>\n</section>\n",
         ),
         f(
             "src/pages/Blog.svelte",
-            "<script>\n  import { cms } from \"@cms/theme\";\n  const articles = cms.content.list(\"article\", { limit: 10 });\n</script>\n\n<h1>Blog</h1>\n{#each articles as a}\n  <article><h2><a href=\"/blog/{a.slug}\">{a.title}</a></h2><p>{a.excerpt}</p></article>\n{/each}\n",
+            "<script>\n  import { cms } from \"@fuse-cms/theme\";\n  const articles = cms.content.list(\"article\", { limit: 10 });\n</script>\n\n<h1>Blog</h1>\n{#each articles as a}\n  <article><h2><a href=\"/blog/{a.slug}\">{a.title}</a></h2><p>{a.excerpt}</p></article>\n{/each}\n",
         ),
         f(
             "src/pages/Article.svelte",
-            "<script>\n  import { cms } from \"@cms/theme\";\n  let { params } = $props();\n  const article = cms.content.get(\"article\", params.slug);\n</script>\n\n<article><h1>{article.title}</h1>{@html article.body}</article>\n",
+            "<script>\n  import { cms } from \"@fuse-cms/theme\";\n  let { params } = $props();\n  const article = cms.content.get(\"article\", params.slug);\n  if (!article) cms.response.status(404);\n</script>\n\n{#if article}\n  <article><h1>{article.title}</h1>{@html article.body}</article>\n{:else}\n  <p>Not found.</p>\n{/if}\n",
         ),
         f("src/components/Header.svelte", "<header><a href=\"/\">{{name}}</a></header>\n"),
         f("src/components/Footer.svelte", "<footer><small>Powered by Fuse CMS</small></footer>\n"),

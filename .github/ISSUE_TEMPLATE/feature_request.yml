@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest a change to the Fuse core, CLI, admin or theme tooling.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: How it could work. API sketches, screens or examples help.
+  - type: dropdown
+    id: where
+    attributes:
+      label: Could this be a plugin or theme instead of a core change?
+      options: ["No, it needs the core", "Maybe, but the plugin API is missing something", "Not sure"]

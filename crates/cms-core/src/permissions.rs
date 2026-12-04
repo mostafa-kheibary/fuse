@@ -1,5 +1,5 @@
+use crate::db::{self, Pool};
 use crate::Result;
-use sqlx::PgPool;
 
 /// Core permission names (registered by migration 0001; listed here for reference).
 pub const CORE: &[(&str, &str)] = &[
@@ -26,11 +26,12 @@ pub const CORE: &[(&str, &str)] = &[
 ];
 
 /// Register (idempotently) a permission. The `administrator` role always holds every permission.
-pub async fn register(pool: &PgPool, name: &str, description: &str) -> Result<()> {
+pub async fn register(pool: &Pool, name: &str, description: &str) -> Result<()> {
     sqlx::query(
-        "INSERT INTO permissions (name, description) VALUES ($1, $2)
+        "INSERT INTO permissions (id, name, description) VALUES ($1, $2, $3)
          ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description",
     )
+    .bind(db::new_id())
     .bind(name)
     .bind(description)
     .execute(pool)
@@ -46,11 +47,7 @@ pub async fn register(pool: &PgPool, name: &str, description: &str) -> Result<()
     Ok(())
 }
 
-pub async fn list(pool: &PgPool) -> Result<Vec<serde_json::Value>> {
-    let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
-        "SELECT jsonb_build_object('id', id, 'name', name, 'description', description) FROM permissions ORDER BY name",
-    )
-    .fetch_all(pool)
-    .await?;
-    Ok(rows.into_iter().map(|r| r.0).collect())
+pub async fn list(pool: &Pool) -> Result<Vec<serde_json::Value>> {
+    let rows = sqlx::query("SELECT id, name, description FROM permissions ORDER BY name").fetch_all(pool).await?;
+    Ok(db::rows_to_json(&rows, &[], &[]))
 }

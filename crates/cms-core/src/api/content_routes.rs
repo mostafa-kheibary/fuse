@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::auth::{CurrentUser, OptionalUser};
 use crate::content::{self, ContentInput, ContentPatch, Filters, RelationInput};
 use crate::util::slugify;
+use crate::db;
 use crate::{audit, AppState, Error, Result};
 
 pub fn routes() -> Router<AppState> {
@@ -139,9 +140,10 @@ async fn check_edit(st: &AppState, u: &CurrentUser, id: Uuid) -> Result<()> {
         return Ok(());
     }
     u.require("content.create")?;
-    let owner: Option<(Option<Uuid>,)> = sqlx::query_as("SELECT author_id FROM content WHERE id=$1").bind(id).fetch_optional(&st.pool).await?;
+    let owner: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT author_id FROM content WHERE id=$1").bind(id.to_string()).fetch_optional(&st.pool).await?;
     match owner {
-        Some((Some(a),)) if a == u.id => Ok(()),
+        Some((Some(a),)) if a == u.id.to_string() => Ok(()),
         Some(_) => Err(Error::Forbidden("you can only edit your own content".into())),
         None => Err(Error::NotFound("content".into())),
     }
@@ -226,25 +228,28 @@ struct TermBody {
 }
 
 async fn list_categories(State(st): State<AppState>) -> Result<Json<Value>> {
-    let rows: Vec<(Value,)> = sqlx::query_as(
-        "SELECT jsonb_build_object('id',c.id,'slug',c.slug,'name',c.name,'description',c.description,'parent_id',c.parent_id,
-           'count',(SELECT count(*) FROM content_categories cc JOIN content x ON x.id=cc.content_id WHERE cc.category_id=c.id AND x.status='published'))
+    let rows = sqlx::query(
+        "SELECT c.id, c.slug, c.name, c.description, c.parent_id,
+           (SELECT count(*) FROM content_categories cc JOIN content x ON x.id=cc.content_id WHERE cc.category_id=c.id AND x.status='published') AS count
          FROM categories c ORDER BY c.name",
     )
     .fetch_all(&st.pool)
     .await?;
-    Ok(Json(Value::Array(rows.into_iter().map(|r| r.0).collect())))
+    Ok(Json(Value::Array(db::rows_to_json(&rows, &[], &[]))))
 }
 
 async fn create_category(State(st): State<AppState>, u: CurrentUser, Json(b): Json<TermBody>) -> Result<Json<Value>> {
     u.require("taxonomy.manage")?;
     let slug = slugify(b.slug.as_deref().unwrap_or(&b.name));
-    let (id,): (Uuid,) = sqlx::query_as("INSERT INTO categories (slug,name,description,parent_id) VALUES ($1,$2,$3,$4) RETURNING id")
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO categories (id,slug,name,description,parent_id,created_at) VALUES ($1,$2,$3,$4,$5,$6)")
+        .bind(id.to_string())
         .bind(&slug)
         .bind(&b.name)
         .bind(b.description.clone().unwrap_or_default())
-        .bind(b.parent_id)
-        .fetch_one(&st.pool)
+        .bind(b.parent_id.map(|p| p.to_string()))
+        .bind(db::now())
+        .execute(&st.pool)
         .await?;
     audit::log(&st.pool, Some(u.id), "category.created", "category", Some(&id.to_string()), json!({})).await;
     Ok(Json(json!({"id": id, "slug": slug, "name": b.name})))
@@ -257,11 +262,11 @@ async fn update_category(State(st): State<AppState>, u: CurrentUser, Path(id): P
     }
     let slug = slugify(b.slug.as_deref().unwrap_or(&b.name));
     let r = sqlx::query("UPDATE categories SET slug=$2, name=$3, description=COALESCE($4,description), parent_id=$5 WHERE id=$1")
-        .bind(id)
+        .bind(id.to_string())
         .bind(&slug)
         .bind(&b.name)
         .bind(b.description.as_deref())
-        .bind(b.parent_id)
+        .bind(b.parent_id.map(|p| p.to_string()))
         .execute(&st.pool)
         .await?;
     if r.rows_affected() == 0 {
@@ -272,28 +277,31 @@ async fn update_category(State(st): State<AppState>, u: CurrentUser, Path(id): P
 
 async fn delete_category(State(st): State<AppState>, u: CurrentUser, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     u.require("taxonomy.manage")?;
-    sqlx::query("DELETE FROM categories WHERE id=$1").bind(id).execute(&st.pool).await?;
+    sqlx::query("DELETE FROM categories WHERE id=$1").bind(id.to_string()).execute(&st.pool).await?;
     Ok(Json(json!({"ok": true})))
 }
 
 async fn list_tags(State(st): State<AppState>) -> Result<Json<Value>> {
-    let rows: Vec<(Value,)> = sqlx::query_as(
-        "SELECT jsonb_build_object('id',t.id,'slug',t.slug,'name',t.name,
-           'count',(SELECT count(*) FROM content_tags ct JOIN content x ON x.id=ct.content_id WHERE ct.tag_id=t.id AND x.status='published'))
+    let rows = sqlx::query(
+        "SELECT t.id, t.slug, t.name,
+           (SELECT count(*) FROM content_tags ct JOIN content x ON x.id=ct.content_id WHERE ct.tag_id=t.id AND x.status='published') AS count
          FROM tags t ORDER BY t.name",
     )
     .fetch_all(&st.pool)
     .await?;
-    Ok(Json(Value::Array(rows.into_iter().map(|r| r.0).collect())))
+    Ok(Json(Value::Array(db::rows_to_json(&rows, &[], &[]))))
 }
 
 async fn create_tag(State(st): State<AppState>, u: CurrentUser, Json(b): Json<TermBody>) -> Result<Json<Value>> {
     u.require("taxonomy.manage")?;
     let slug = slugify(b.slug.as_deref().unwrap_or(&b.name));
-    let (id,): (Uuid,) = sqlx::query_as("INSERT INTO tags (slug,name) VALUES ($1,$2) RETURNING id")
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO tags (id,slug,name,created_at) VALUES ($1,$2,$3,$4)")
+        .bind(id.to_string())
         .bind(&slug)
         .bind(&b.name)
-        .fetch_one(&st.pool)
+        .bind(db::now())
+        .execute(&st.pool)
         .await?;
     Ok(Json(json!({"id": id, "slug": slug, "name": b.name})))
 }
@@ -301,7 +309,7 @@ async fn create_tag(State(st): State<AppState>, u: CurrentUser, Json(b): Json<Te
 async fn update_tag(State(st): State<AppState>, u: CurrentUser, Path(id): Path<Uuid>, Json(b): Json<TermBody>) -> Result<Json<Value>> {
     u.require("taxonomy.manage")?;
     let slug = slugify(b.slug.as_deref().unwrap_or(&b.name));
-    let r = sqlx::query("UPDATE tags SET slug=$2, name=$3 WHERE id=$1").bind(id).bind(&slug).bind(&b.name).execute(&st.pool).await?;
+    let r = sqlx::query("UPDATE tags SET slug=$2, name=$3 WHERE id=$1").bind(id.to_string()).bind(&slug).bind(&b.name).execute(&st.pool).await?;
     if r.rows_affected() == 0 {
         return Err(Error::NotFound("tag".into()));
     }
@@ -310,6 +318,6 @@ async fn update_tag(State(st): State<AppState>, u: CurrentUser, Path(id): Path<U
 
 async fn delete_tag(State(st): State<AppState>, u: CurrentUser, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     u.require("taxonomy.manage")?;
-    sqlx::query("DELETE FROM tags WHERE id=$1").bind(id).execute(&st.pool).await?;
+    sqlx::query("DELETE FROM tags WHERE id=$1").bind(id.to_string()).execute(&st.pool).await?;
     Ok(Json(json!({"ok": true})))
 }

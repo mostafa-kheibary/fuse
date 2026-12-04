@@ -12,9 +12,17 @@ themes/<name>/
 
 ```bash
 cms theme create mytheme
-cms theme build mytheme        # node themes-tooling/build.mjs themes/mytheme
-cms theme activate mytheme
+cms theme build mytheme        # runs fuse-theme-build from @fuse-cms/theme-tooling
+cms theme install themes/mytheme --activate   # upload to the running server, which builds it
 ```
+
+The server installs themes from uploads only: Themes → Upload theme in the admin, or `cms theme install`. Upload
+a `.zip` or `.tar.gz` with `theme.json` at the root or inside one top-level folder (RAR is not supported). The
+server stores it in `DATA_DIR/themes/<id>` and builds it unless the archive already contains `dist/build.json`.
+If that build fails the theme is still installed, unbuilt, and the response carries the build output; an upload
+that would replace the active theme with a version that does not build is refused instead. Uploading an
+installed id replaces its files and keeps its theme settings. `DELETE /api/v1/themes/<id>` removes an inactive
+theme with its settings.
 
 `cms theme build` writes `dist/server/*.js` (SSR), `dist/client/*.js` (hydration), `dist/assets`, `dist/fields.json`
 (editable fields) and `dist/build.json`. Override the builder with `CMS_THEME_BUILD="node path/to/build.mjs"` or
@@ -23,7 +31,7 @@ cms theme activate mytheme
 ## Data
 ```svelte
 <script>
-  import { cms } from "@cms/theme";
+  import { cms } from "@fuse-cms/theme";
   const articles = cms.content.list("article", { limit: 10 });
 </script>
 ```

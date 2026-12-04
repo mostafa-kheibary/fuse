@@ -1,0 +1,23 @@
+{
+  "name": "fuse",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Fuse CMS monorepo (JavaScript side). Rust lives in crates/, see Cargo.toml.",
+  "license": "MIT",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "dev:admin": "npm run dev -w fuse-admin",
+    "build:admin": "npm run build -w fuse-admin",
+    "check:admin": "npm run check -w fuse-admin",
+    "test": "npm test --workspaces --if-present",
+    "release": "node scripts/release.mjs",
+    "publish:npm": "node scripts/publish.mjs"
+  }
+}

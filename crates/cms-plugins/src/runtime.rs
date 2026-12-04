@@ -38,7 +38,7 @@ impl Default for Limits {
 /// Bridge to the host application (database, events). `None` in DB-less unit tests.
 #[derive(Clone)]
 pub struct Host {
-    pub pool: sqlx::PgPool,
+    pub pool: cms_core::Pool,
     pub handle: tokio::runtime::Handle,
     pub emit: Arc<dyn Fn(&str, Value) + Send + Sync>,
 }

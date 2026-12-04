@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use cms_core::db::{self, Pool};
+use sqlx::Row as _;
 use tokio::sync::RwLock;
 
 use crate::ssr::DataQuery;
@@ -53,76 +54,118 @@ fn sort_clause(sort: Option<&str>) -> String {
     format!("{col} {dir} NULLS LAST, c.created_at DESC")
 }
 
-const SELECT: &str = "SELECT c.id::text AS id, c.content_type, c.slug, c.title, c.status, c.excerpt, c.data, c.seo,
+const SELECT: &str = "SELECT c.id, c.content_type, c.slug, c.title, c.status, c.excerpt, c.data, c.seo,
         c.published_at, c.created_at, c.updated_at, u.display_name AS author
     FROM content c LEFT JOIN users u ON u.id = c.author_id";
 
-fn visible(scope: DataScope) -> &'static str {
+/// Push a text bind and return its placeholder (`$n`).
+fn bind(binds: &mut Vec<String>, v: impl Into<String>) -> String {
+    binds.push(v.into());
+    format!("${}", binds.len())
+}
+
+/// Condition for what the scope may see. Stored timestamps sort as text, so "already published" is a text compare.
+fn visible(scope: DataScope, binds: &mut Vec<String>) -> String {
     if scope.include_drafts {
-        "TRUE"
+        "1=1".into()
     } else {
-        "c.status = 'published' AND (c.published_at IS NULL OR c.published_at <= now())"
+        format!("c.status = 'published' AND (c.published_at IS NULL OR c.published_at <= {})", bind(binds, db::now()))
     }
 }
 
-fn to_item(r: &sqlx::postgres::PgRow) -> Value {
-    let mut m: Map<String, Value> = match r.try_get::<Value, _>("data") {
-        Ok(Value::Object(o)) => o,
+fn to_item(r: &db::Row) -> Value {
+    let text = |col: &str| -> Option<String> { r.try_get::<Option<String>, _>(col).ok().flatten() };
+    let s = |col: &str| -> Value { json!(text(col).unwrap_or_default()) };
+    let opt = |col: &str| -> Value { text(col).map(Value::from).unwrap_or(Value::Null) };
+    let mut m: Map<String, Value> = match text("data").map(|d| db::parse_json(&d)) {
+        Some(Value::Object(o)) => o,
         _ => Map::new(),
     };
-    let ts = |col: &str| -> Value {
-        r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(col).ok().flatten().map(|d| json!(d.to_rfc3339())).unwrap_or(Value::Null)
-    };
-    let s = |col: &str| -> Value { json!(r.try_get::<Option<String>, _>(col).ok().flatten().unwrap_or_default()) };
     m.insert("id".into(), s("id"));
     m.insert("type".into(), s("content_type"));
     m.insert("slug".into(), s("slug"));
     m.insert("title".into(), s("title"));
     m.insert("status".into(), s("status"));
     m.insert("excerpt".into(), s("excerpt"));
-    m.insert("seo".into(), r.try_get::<Value, _>("seo").unwrap_or(Value::Null));
-    m.insert("author".into(), r.try_get::<Option<String>, _>("author").ok().flatten().map(Value::from).unwrap_or(Value::Null));
-    m.insert("published_at".into(), ts("published_at"));
-    m.insert("created_at".into(), ts("created_at"));
-    m.insert("updated_at".into(), ts("updated_at"));
+    m.insert("seo".into(), text("seo").map(|v| db::parse_json(&v)).unwrap_or(Value::Null));
+    m.insert("author".into(), opt("author"));
+    m.insert("published_at".into(), opt("published_at"));
+    m.insert("created_at".into(), opt("created_at"));
+    m.insert("updated_at".into(), opt("updated_at"));
     Value::Object(m)
 }
 
-pub async fn run_query(pool: &PgPool, providers: &Providers, q: &DataQuery, scope: DataScope) -> anyhow::Result<Value> {
+pub async fn run_query(pool: &Pool, providers: &Providers, q: &DataQuery, scope: DataScope) -> anyhow::Result<Value> {
     let o = &q.opts;
     let ty = q.ty.as_deref().unwrap_or("");
     match q.op.as_str() {
         "list" => {
             let limit = o["limit"].as_i64().unwrap_or(10).clamp(1, 100);
             let offset = o["offset"].as_i64().unwrap_or(0).max(0);
-            let category = o["category"].as_str();
-            let tag = o["tag"].as_str();
-            let where_sql = format!(
-                "c.content_type = $1 AND {} AND ($2::text IS NULL OR EXISTS (SELECT 1 FROM content_categories cc JOIN categories ca ON ca.id = cc.category_id WHERE cc.content_id = c.id AND ca.slug = $2))
-                 AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM content_tags ct JOIN tags t ON t.id = ct.tag_id WHERE ct.content_id = c.id AND t.slug = $3))",
-                visible(scope)
-            );
-            let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM content c WHERE {where_sql}"))
-                .bind(ty).bind(category).bind(tag).fetch_one(pool).await?;
-            let rows = sqlx::query(&format!("{SELECT} WHERE {where_sql} ORDER BY {} LIMIT $4 OFFSET $5", sort_clause(o["sort"].as_str())))
-                .bind(ty).bind(category).bind(tag).bind(limit).bind(offset).fetch_all(pool).await?;
+            let mut binds = vec![];
+            let mut where_sql = format!("c.content_type = {}", bind(&mut binds, ty));
+            where_sql.push_str(&format!(" AND {}", visible(scope, &mut binds)));
+            if let Some(category) = o["category"].as_str() {
+                where_sql.push_str(&format!(
+                    " AND EXISTS (SELECT 1 FROM content_categories cc JOIN categories ca ON ca.id = cc.category_id WHERE cc.content_id = c.id AND ca.slug = {})",
+                    bind(&mut binds, category)
+                ));
+            }
+            if let Some(tag) = o["tag"].as_str() {
+                where_sql.push_str(&format!(
+                    " AND EXISTS (SELECT 1 FROM content_tags ct JOIN tags t ON t.id = ct.tag_id WHERE ct.content_id = c.id AND t.slug = {})",
+                    bind(&mut binds, tag)
+                ));
+            }
+            let n = binds.len();
+            let count_sql = format!("SELECT count(*) FROM content c WHERE {where_sql}");
+            let mut count = sqlx::query_scalar(&count_sql);
+            for b in &binds {
+                count = count.bind(b);
+            }
+            let total: i64 = count.fetch_one(pool).await?;
+            let sql = format!("{SELECT} WHERE {where_sql} ORDER BY {} LIMIT ${} OFFSET ${}", sort_clause(o["sort"].as_str()), n + 1, n + 2);
+            let mut query = sqlx::query(&sql);
+            for b in &binds {
+                query = query.bind(b);
+            }
+            let rows = query.bind(limit).bind(offset).fetch_all(pool).await?;
             Ok(json!({"items": rows.iter().map(to_item).collect::<Vec<_>>(), "total": total, "limit": limit, "offset": offset}))
         }
         "get" => {
             let slug = o["slug"].as_str().unwrap_or("");
-            let row = sqlx::query(&format!("{SELECT} WHERE c.content_type = $1 AND c.slug = $2 AND {}", visible(scope)))
-                .bind(ty).bind(slug).fetch_optional(pool).await?;
+            let mut binds = vec![ty.to_string(), slug.to_string()];
+            let sql = format!("{SELECT} WHERE c.content_type = $1 AND c.slug = $2 AND {}", visible(scope, &mut binds));
+            let mut query = sqlx::query(&sql);
+            for b in &binds {
+                query = query.bind(b);
+            }
+            let row = query.fetch_optional(pool).await?;
             Ok(row.as_ref().map(to_item).unwrap_or(Value::Null))
         }
         "search" => {
             let text = o["q"].as_str().unwrap_or("");
             let limit = o["limit"].as_i64().unwrap_or(10).clamp(1, 100);
-            let rows = sqlx::query(&format!(
-                "{SELECT} WHERE {} AND c.search @@ plainto_tsquery('simple', $1) AND ($2::text IS NULL OR c.content_type = $2)
-                 ORDER BY ts_rank(c.search, plainto_tsquery('simple', $1)) DESC LIMIT $3",
-                visible(scope)
-            ))
-            .bind(text).bind(o["type"].as_str()).bind(limit).fetch_all(pool).await?;
+            if text.trim().is_empty() {
+                return Ok(json!({"total": 0, "items": []}));
+            }
+            // Same matching as core content search: substring of title, excerpt or data, ignoring case.
+            let mut binds = vec![db::like_contains(text)];
+            let mut where_sql = format!("(lower(c.title) LIKE $1 OR lower(c.excerpt) LIKE $1 OR lower(c.data) LIKE $1) AND {}", visible(scope, &mut binds));
+            if let Some(ty) = o["type"].as_str() {
+                where_sql.push_str(&format!(" AND c.content_type = {}", bind(&mut binds, ty)));
+            }
+            // Title matches first, then newest.
+            let sql = format!(
+                "{SELECT} WHERE {where_sql}
+                 ORDER BY CASE WHEN lower(c.title) LIKE $1 THEN 0 ELSE 1 END, COALESCE(c.published_at, c.created_at) DESC LIMIT ${}",
+                binds.len() + 1
+            );
+            let mut query = sqlx::query(&sql);
+            for b in &binds {
+                query = query.bind(b);
+            }
+            let rows = query.bind(limit).fetch_all(pool).await?;
             let items: Vec<Value> = rows.iter().map(to_item).collect();
             Ok(json!({"total": items.len(), "items": items}))
         }
@@ -145,7 +188,7 @@ pub async fn run_query(pool: &PgPool, providers: &Providers, q: &DataQuery, scop
 }
 
 /// Site-wide settings exposed to themes as `cms.site()`; only `site.*` keys.
-pub async fn site_settings(pool: &PgPool) -> Value {
+pub async fn site_settings(pool: &Pool) -> Value {
     cms_core::settings::all(pool, Some("site.")).await.unwrap_or(Value::Object(Map::new()))
 }
 

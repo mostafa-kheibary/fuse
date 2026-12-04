@@ -1,0 +1,38 @@
+{
+  "name": "@fuse-cms/theme-tooling",
+  "version": "0.1.0",
+  "description": "Build tool and SSR worker for Fuse CMS themes (Svelte 5)",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "fuse-theme-build": "build.mjs"
+  },
+  "exports": {
+    ".": "./build.mjs",
+    "./ssr-worker": "./ssr-worker.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "build.mjs",
+    "ssr-worker.mjs"
+  ],
+  "engines": {
+    "node": ">=20.6"
+  },
+  "scripts": {
+    "test": "node --test test/build.test.mjs"
+  },
+  "dependencies": {
+    "@fuse-cms/theme": "0.1.0",
+    "esbuild": "^0.25.0",
+    "svelte": "^5.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mostafa-kheibary/fuse.git",
+    "directory": "packages/theme-tooling"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

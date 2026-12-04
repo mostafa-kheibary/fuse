@@ -2,6 +2,9 @@ debug
 build
 dist
 tmp
+target
 node_modules
 target/
 data/
+.env
+temp

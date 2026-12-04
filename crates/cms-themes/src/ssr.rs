@@ -2,7 +2,7 @@
 //!
 //! `SsrEngine` is the seam for an embedded V8 (deno_core) engine. The shipped
 //! implementation, `NodeSsrEngine`, keeps one persistent Node process
-//! (themes-tooling/ssr-worker.mjs) and speaks newline-delimited JSON over stdio.
+//! (packages/theme-tooling/ssr-worker.mjs) and speaks newline-delimited JSON over stdio.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -28,7 +28,7 @@ pub struct DataQuery {
     pub opts: Value,
 }
 
-/// Canonical JSON used for cache keys; must match `stable()` in @cms/theme.
+/// Canonical JSON used for cache keys; must match `stable()` in @fuse-cms/theme.
 pub fn stable(v: &Value) -> String {
     match v {
         Value::Array(a) => format!("[{}]", a.iter().map(stable).collect::<Vec<_>>().join(",")),
@@ -109,15 +109,15 @@ impl NodeSsrEngine {
         }
     }
 
-    /// Locate ssr-worker.mjs: $FUSE_SSR_WORKER, ./themes-tooling, or next to THEMES_DIR.
-    pub fn locate_script(themes_dir: &std::path::Path) -> PathBuf {
+    /// Locate ssr-worker.mjs: $FUSE_SSR_WORKER, the Fuse repo (packages/theme-tooling) or an npm install
+    /// (node_modules/@fuse-cms/theme-tooling) in the working directory.
+    pub fn locate_script() -> PathBuf {
         if let Ok(p) = std::env::var("FUSE_SSR_WORKER") {
             return p.into();
         }
         let cands = [
-            PathBuf::from("themes-tooling/ssr-worker.mjs"),
-            themes_dir.join("../themes-tooling/ssr-worker.mjs"),
-            themes_dir.join("ssr-worker.mjs"),
+            PathBuf::from("packages/theme-tooling/ssr-worker.mjs"),
+            PathBuf::from("node_modules/@fuse-cms/theme-tooling/ssr-worker.mjs"),
         ];
         cands.iter().find(|p| p.exists()).cloned().unwrap_or_else(|| cands[0].clone())
     }

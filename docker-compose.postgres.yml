@@ -1,0 +1,27 @@
+# Adds PostgreSQL and points Fuse at it. Use together with docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up
+services:
+  cms:
+    environment:
+      DATABASE_URL: postgres://cms:${POSTGRES_PASSWORD:-change-me}@db:5432/cms
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: cms
+      POSTGRES_USER: cms
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cms -d cms"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

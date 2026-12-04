@@ -24,6 +24,15 @@ events.emit jobs.register media.read http.outbound roles.grant`.
 Define on the global `plugin` table: `install()`, `activate()`, `deactivate()`, `uninstall()`, `upgrade(previous_version)`.
 Deactivation never deletes data.
 
+## Installing
+Upload the plugin as a `.zip` or `.tar.gz` (RAR is not supported), with `plugin.json` at the root or inside one
+top-level folder: Plugins → Upload plugin in the admin, `cms plugin install <dir|archive>`, or
+`POST /api/v1/plugins/install` (multipart field `file`, permission `plugins.manage`). The server checks the
+manifest, the main file and the migrations, and stores the plugin in `DATA_DIR/plugins/<id>`. Uploading an
+installed id upgrades it: an active plugin is re-activated with the new code (its `upgrade(previous_version)` runs)
+and keeps its data, settings and granted capabilities; if that activation fails, the previous version is put back.
+`POST /api/v1/plugins/<id>/uninstall` deletes the files; add `?purge=1` to drop its tables and settings too.
+
 ## Sandbox
 Removed: `os`, `io`, `debug`, `package`, `load*`, `dofile`. `require("mod")` loads `mod.lua` inside the plugin.
 Instruction, time and memory limits apply to handlers and jobs. There is no wall clock; use jobs for periodic work.
@@ -37,9 +46,13 @@ Instruction, time and memory limits apply to handlers and jobs. There is no wall
 - **Entities** (`database.write` to register): `cms.entities.register{name, fields}`; field types `uuid string text integer
   bigint decimal float boolean json datetime date`, with `primary required unique default`. `id`, `created_at`,
   `updated_at` are added automatically. Use SQL migrations for complex schemas; tables must be `plugin_<id>_<name>`.
+  Stored the same way on SQLite and PostgreSQL: `uuid string text json datetime date` as TEXT, `integer bigint boolean`
+  as BIGINT, `decimal float` as DOUBLE PRECISION. Rows come back with booleans as `true/false`, json as tables and
+  datetimes as UTC RFC 3339 strings (`2026-01-02T03:04:05.000Z`).
 - **DB** (`database.read/write`): `cms.db.<entity>.create(data) find_by_id(id) find_one(opts) find_many(opts) count(opts)
   update(id, data) delete(id)`. `opts`: `where` (equality or `{gt=,lt=,gte=,lte=,ne=,like=,ilike=,is_null=}`), `order_by`, `limit`, `offset`.
-  All queries are parameterized.
+  All queries are parameterized. `ilike` ignores case on both databases; `like` is case-sensitive on PostgreSQL but
+  ignores ASCII case on SQLite.
 - **Events**: `cms.events.on(name, fn)` (`events.subscribe`), `cms.events.emit(name, payload)` (`events.emit`).
   Core events: `user.registered user.login content.created content.updated content.published media.uploaded
   plugin.activated theme.activated`. Custom event names must be dotted and not use a reserved prefix.
@@ -63,6 +76,10 @@ The page `component = "notes:Items"` resolves to plugin `notes`, component `Item
 ## Migrations
 `migrations/NNN_name.sql`, applied in order, tracked in `plugin_migrations`. `cms plugin validate` rejects
 tables not named `plugin_<id>_*`.
+
+Migrations run as written on the configured database. To work on both SQLite and PostgreSQL, write portable SQL:
+TEXT for ids, timestamps and JSON; BIGINT for integers and booleans (0/1); no database functions such as `now()` or
+`gen_random_uuid()` (the plugin supplies ids and timestamps when it inserts rows).
 
 ## Testing
 See [getting-started](getting-started.md#plugin-tests).

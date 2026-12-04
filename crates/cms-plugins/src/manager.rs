@@ -4,7 +4,7 @@ use crate::migrate;
 use crate::runtime::{event_matches, Host, Limits, PluginRuntime, Registry};
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Utc};
-use cms_core::AppState;
+use cms_core::{db, AppState};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -59,6 +59,8 @@ pub(crate) struct Inner {
     pub plugins: RwLock<BTreeMap<String, Entry>>,
     pub limits: Limits,
     pub lifecycle: tokio::sync::Mutex<()>,
+    /// Serializes uploads, which span several lifecycle steps.
+    pub installing: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -67,9 +69,9 @@ pub struct PluginManager {
 }
 
 impl PluginManager {
-    /// Discover plugins in `PLUGINS_DIR`, read persisted state and re-activate previously active plugins.
+    /// Discover plugins in `DATA_DIR/plugins`, read persisted state and re-activate previously active plugins.
     pub async fn new(state: AppState) -> PluginManager {
-        let mgr = PluginManager { inner: Arc::new(Inner { state, plugins: RwLock::new(BTreeMap::new()), limits: Limits::default(), lifecycle: tokio::sync::Mutex::new(()) }) };
+        let mgr = PluginManager { inner: Arc::new(Inner { state, plugins: RwLock::new(BTreeMap::new()), limits: Limits::default(), lifecycle: tokio::sync::Mutex::new(()), installing: tokio::sync::Mutex::new(()) }) };
         if let Err(e) = mgr.discover().await {
             tracing::error!(error = %e, "plugin discovery failed");
         }
@@ -93,7 +95,7 @@ impl PluginManager {
 
     /// Scan the plugins directory (non-destructive for already-loaded plugins) and sync persisted state.
     pub async fn discover(&self) -> Result<()> {
-        let dir = self.inner.state.config.plugins_dir.clone();
+        let dir = self.inner.state.config.plugins_dir();
         let mut found: Vec<(Manifest, PathBuf)> = Vec::new();
         if dir.is_dir() {
             for ent in std::fs::read_dir(&dir)? {
@@ -119,25 +121,25 @@ impl PluginManager {
             tracing::info!(dir = %dir.display(), "plugins directory not found");
         }
         // Persisted state
-        let rows: Vec<(String, String, bool)> = sqlx::query_as("SELECT id, version, active FROM plugins")
+        let rows: Vec<(String, String, i64)> = sqlx::query_as("SELECT id, version, active FROM plugins")
             .fetch_all(&self.inner.state.pool)
             .await
             .unwrap_or_default();
-        let perms: Vec<(String, String, bool)> = sqlx::query_as("SELECT plugin_id, capability, granted FROM plugin_permissions")
+        let perms: Vec<(String, String, i64)> = sqlx::query_as("SELECT plugin_id, capability, granted FROM plugin_permissions")
             .fetch_all(&self.inner.state.pool)
             .await
             .unwrap_or_default();
         let mut map = self.inner.plugins.write().unwrap();
         for (m, d) in found {
             let row = rows.iter().find(|r| r.0 == m.id);
-            let granted: BTreeSet<String> = perms.iter().filter(|p| p.0 == m.id && p.2).map(|p| p.1.clone()).collect();
+            let granted: BTreeSet<String> = perms.iter().filter(|p| p.0 == m.id && p.2 != 0).map(|p| p.1.clone()).collect();
             match map.get_mut(&m.id) {
                 Some(e) => {
                     e.manifest = m;
                     e.dir = d;
                 }
                 None => {
-                    let active = row.map(|r| r.2).unwrap_or(false);
+                    let active = row.map(|r| r.2 != 0).unwrap_or(false);
                     map.insert(
                         m.id.clone(),
                         Entry {
@@ -268,7 +270,7 @@ impl PluginManager {
     async fn apply_registry(&self, id: &str, reg: &Registry) -> Result<()> {
         let pool = &self.inner.state.pool;
         for e in &reg.entities {
-            sqlx::query(&e.create_table_sql()).execute(pool).await.map_err(|er| anyhow!("creating table for entity '{}': {er}", e.name))?;
+            sqlx::query(&e.create_table_sql(db::kind())).execute(pool).await.map_err(|er| anyhow!("creating table for entity '{}': {er}", e.name))?;
         }
         for (name, desc) in &reg.permissions {
             cms_core::permissions::register(pool, name, desc).await.map_err(|e| anyhow!("registering permission {name}: {e}"))?;
@@ -291,14 +293,15 @@ impl PluginManager {
                 Value::Array(fields.as_object().unwrap().iter().map(|(k, v)| { let mut o = v.clone(); if let Some(m) = o.as_object_mut() { m.insert("name".into(), json!(k)); } o }).collect())
             } else { fields };
             sqlx::query(
-                "INSERT INTO content_types (name, label, fields, plugin_id) VALUES ($1,$2,$3,$4) \
-                 ON CONFLICT (name) DO UPDATE SET label = EXCLUDED.label, fields = EXCLUDED.fields, updated_at = now() \
+                "INSERT INTO content_types (name, label, fields, plugin_id, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$5) \
+                 ON CONFLICT (name) DO UPDATE SET label = EXCLUDED.label, fields = EXCLUDED.fields, updated_at = EXCLUDED.updated_at \
                  WHERE content_types.plugin_id = EXCLUDED.plugin_id",
             )
             .bind(name)
             .bind(label)
-            .bind(fields)
+            .bind(db::json(&fields))
             .bind(id)
+            .bind(db::now())
             .execute(pool)
             .await?;
         }
@@ -309,17 +312,18 @@ impl PluginManager {
         let pool = &self.inner.state.pool;
         let manifest = serde_json::to_value(m).unwrap_or(Value::Null);
         let r = sqlx::query(
-            "INSERT INTO plugins (id, name, version, active, status, error, manifest) VALUES ($1,$2,$3,$4,$5,$6,$7) \
+            "INSERT INTO plugins (id, name, version, active, status, error, manifest, installed_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8) \
              ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, version=EXCLUDED.version, active=EXCLUDED.active, \
-             status=EXCLUDED.status, error=EXCLUDED.error, manifest=EXCLUDED.manifest, updated_at=now()",
+             status=EXCLUDED.status, error=EXCLUDED.error, manifest=EXCLUDED.manifest, updated_at=EXCLUDED.updated_at",
         )
         .bind(id)
         .bind(&m.name)
         .bind(&m.version)
-        .bind(active)
+        .bind(db::flag(active))
         .bind(status)
         .bind(error)
-        .bind(manifest)
+        .bind(db::json(&manifest))
+        .bind(db::now())
         .execute(pool)
         .await;
         if let Err(e) = r {
@@ -329,12 +333,13 @@ impl PluginManager {
             let granted: BTreeSet<String> = self.inner.plugins.read().unwrap().get(id).map(|e| e.granted.clone()).unwrap_or_default();
             for cap in requested {
                 let _ = sqlx::query(
-                    "INSERT INTO plugin_permissions (plugin_id, capability, granted, granted_at) VALUES ($1,$2,$3,now()) \
-                     ON CONFLICT (plugin_id, capability) DO UPDATE SET granted = EXCLUDED.granted, granted_at = now()",
+                    "INSERT INTO plugin_permissions (plugin_id, capability, granted, granted_at) VALUES ($1,$2,$3,$4) \
+                     ON CONFLICT (plugin_id, capability) DO UPDATE SET granted = EXCLUDED.granted, granted_at = EXCLUDED.granted_at",
                 )
                 .bind(id)
                 .bind(cap)
-                .bind(granted.contains(cap))
+                .bind(db::flag(granted.contains(cap)))
+                .bind(db::now())
                 .execute(pool)
                 .await;
             }
@@ -372,8 +377,9 @@ impl PluginManager {
         Ok(())
     }
 
-    /// Uninstall: runs `plugin.uninstall()`, removes plugin state. Data tables are kept unless `purge`.
+    /// Uninstall: runs `plugin.uninstall()`, removes plugin state and its files. Data tables are kept unless `purge`.
     pub async fn uninstall(&self, id: &str, purge: bool) -> Result<()> {
+        let _installing = self.inner.installing.lock().await;
         if self.inner.plugins.read().unwrap().get(id).map(|e| e.active).unwrap_or(false) {
             self.deactivate(id).await?;
         }
@@ -383,13 +389,25 @@ impl PluginManager {
             let e = p.get(id).ok_or_else(|| anyhow!("unknown plugin '{id}'"))?;
             (e.manifest.clone(), e.dir.clone(), e.installed)
         };
-        if !installed {
-            return Ok(());
+        if installed {
+            self.uninstall_state(id, &manifest, &dir, purge).await?;
         }
+        // The server owns the files: remove them and forget the plugin.
+        let files = self.inner.state.config.plugins_dir().join(id);
+        if files.exists() {
+            tokio::fs::remove_dir_all(&files).await?;
+        }
+        self.inner.plugins.write().unwrap().remove(id);
+        self.inner.state.events.emit("plugin.uninstalled", json!({ "id": id, "purged": purge }));
+        Ok(())
+    }
+
+    /// Run the uninstall hook and remove the plugin's database state (and its data when `purge`).
+    async fn uninstall_state(&self, id: &str, manifest: &Manifest, dir: &std::path::Path, purge: bool) -> Result<()> {
         // Run the uninstall hook in a throwaway runtime.
         let events = self.inner.state.events.clone();
         let host = Host { pool: self.inner.state.pool.clone(), handle: tokio::runtime::Handle::current(), emit: Arc::new(move |n, p| events.emit(n, p)) };
-        let rt = PluginRuntime::new(manifest.clone(), dir, Some(host), self.inner.limits.clone())?;
+        let rt = PluginRuntime::new(manifest.clone(), dir.to_path_buf(), Some(host), self.inner.limits.clone())?;
         let r = blocking(move || {
             rt.load_main()?;
             rt.call_lifecycle("uninstall", vec![Value::Bool(purge)])
@@ -401,29 +419,81 @@ impl PluginManager {
         let pool = &self.inner.state.pool;
         if purge {
             let others: Vec<String> = self.inner.plugins.read().unwrap().keys().filter(|k| k.starts_with(&format!("{id}_"))).cloned().collect();
-            let rows: Vec<(String,)> = sqlx::query_as("SELECT tablename::text FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE $1")
-                .bind(format!("plugin\\_{}\\_%", id))
-                .fetch_all(pool)
-                .await?;
+            // Listing tables is the one catalog query each database spells differently.
+            let (tables, cascade) = match db::kind() {
+                db::Kind::Sqlite => ("SELECT name FROM sqlite_master WHERE type = 'table'", ""),
+                db::Kind::Postgres => ("SELECT CAST(tablename AS TEXT) FROM pg_tables WHERE schemaname = current_schema()", " CASCADE"),
+            };
+            let rows: Vec<(String,)> = sqlx::query_as(tables).fetch_all(pool).await?;
             for (t,) in rows {
-                if others.iter().any(|o| t.starts_with(&format!("plugin_{o}_"))) {
+                if !t.starts_with(&format!("plugin_{id}_")) || others.iter().any(|o| t.starts_with(&format!("plugin_{o}_"))) {
                     continue;
                 }
-                sqlx::query(&format!("DROP TABLE IF EXISTS \"{}\" CASCADE", t.replace('"', ""))).execute(pool).await?;
+                sqlx::query(&format!("DROP TABLE IF EXISTS \"{}\"{cascade}", t.replace('"', ""))).execute(pool).await?;
             }
             sqlx::query("DELETE FROM plugin_migrations WHERE plugin_id = $1").bind(id).execute(pool).await?;
-            sqlx::query("DELETE FROM settings WHERE key LIKE $1").bind(format!("{}.%", id.replace('_', "\\_"))).execute(pool).await?;
+            sqlx::query("DELETE FROM settings WHERE key LIKE $1 ESCAPE '\\'").bind(format!("{}.%", id.replace('_', "\\_"))).execute(pool).await?;
             sqlx::query("DELETE FROM content_types WHERE plugin_id = $1").bind(id).execute(pool).await?;
         }
         sqlx::query("DELETE FROM plugin_permissions WHERE plugin_id = $1").bind(id).execute(pool).await?;
         sqlx::query("DELETE FROM plugins WHERE id = $1").bind(id).execute(pool).await?;
-        if let Some(e) = self.inner.plugins.write().unwrap().get_mut(id) {
-            e.installed = false;
-            e.active = false;
-            e.granted.clear();
-        }
-        self.inner.state.events.emit("plugin.uninstalled", json!({ "id": id, "purged": purge }));
         Ok(())
+    }
+
+    // ------------------------------------------------------------ install from an archive
+
+    /// Install or upgrade a plugin from an uploaded .zip / .tar.gz into `DATA_DIR/plugins/<id>`.
+    /// Returns the new manifest and whether an installed copy was replaced. An active plugin is
+    /// deactivated for the swap and re-activated after it (running its `upgrade` hook), keeping its
+    /// data, settings and grants; if that fails the previous files are put back and re-activated.
+    pub async fn install_archive(&self, bytes: axum::body::Bytes, file_name: String) -> cms_core::Result<(Manifest, bool)> {
+        use cms_core::Error;
+        let _g = self.inner.installing.lock().await;
+        let config = self.inner.state.config.clone();
+        let tmp = config.tmp_dir();
+        let (unpacked, manifest) = tokio::task::spawn_blocking(move || -> cms_core::Result<_> {
+            let u = cms_core::archive::unpack(&bytes, &file_name, &tmp, Default::default())?;
+            let m = check_plugin_dir(&u.root).map_err(|e| Error::BadRequest(e.to_string()))?;
+            Ok((u, m))
+        })
+        .await
+        .map_err(|e| Error::Internal(e.to_string()))??;
+        let id = manifest.id.clone();
+        let dest = config.plugins_dir().join(&id);
+        let previous = {
+            let p = self.inner.plugins.read().unwrap();
+            p.get(&id).filter(|e| e.active).map(|e| (e.granted.clone(), e.manifest.clone()))
+        };
+        if previous.is_some() {
+            self.deactivate(&id).await.map_err(|e| Error::Conflict(format!("cannot upgrade '{id}': {e}")))?;
+        }
+        let upgraded = match unpacked.install(&dest) {
+            Ok(u) => u,
+            Err(e) => {
+                if let Some((granted, _)) = &previous {
+                    let _ = self.activate(&id, Some(granted.iter().cloned().collect())).await;
+                }
+                return Err(e);
+            }
+        };
+        self.discover().await?;
+        let Some((granted, old)) = previous else { return Ok((manifest, upgraded)) };
+        // Keep earlier grants; capabilities the new version adds are approved by uploading it.
+        let old_requested = old.capability_set();
+        let grant: Vec<String> = manifest.permissions.iter().filter(|c| granted.contains(*c) || !old_requested.contains(*c)).cloned().collect();
+        if let Err(e) = self.activate(&id, Some(grant)).await {
+            if upgraded {
+                unpacked.restore(&dest)?;
+                // the failed activation recorded the new version; the upgrade hook must not see it
+                let _ = sqlx::query("UPDATE plugins SET version = $1 WHERE id = $2").bind(&old.version).bind(&id).execute(&self.inner.state.pool).await;
+                self.discover().await?;
+                if let Err(e2) = self.activate(&id, Some(granted.into_iter().collect())).await {
+                    tracing::error!(plugin = %id, error = %e2, "re-activating the previous version failed");
+                }
+            }
+            return Err(Error::BadRequest(format!("plugin '{id}' {} failed to activate, the previous version was restored: {e}", manifest.version)));
+        }
+        Ok((manifest, upgraded))
     }
 
     // ------------------------------------------------------------ introspection
@@ -565,15 +635,17 @@ impl PluginManager {
                             }
                         }
                         let _ = sqlx::query(
-                            "INSERT INTO jobs (kind, plugin_id, status, schedule, last_error, started_at, finished_at, attempts) \
-                             VALUES ($1,$2,$3,$4,$5,$6,now(),1)",
+                            "INSERT INTO jobs (id, kind, plugin_id, status, schedule, last_error, run_at, created_at, started_at, finished_at, attempts) \
+                             VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$7,$8,1)",
                         )
+                        .bind(db::new_id())
                         .bind(format!("plugin:{pid2}:{jid}"))
                         .bind(&pid2)
                         .bind(if err.is_some() { "failed" } else { "done" })
                         .bind(sched)
                         .bind(err)
-                        .bind(started)
+                        .bind(db::ts(started))
+                        .bind(db::now())
                         .execute(&pool)
                         .await;
                         running.lock().unwrap().remove(&(pid2, jid));
@@ -583,6 +655,19 @@ impl PluginManager {
             next.retain(|k, _| live.contains(k));
         }
     }
+}
+
+/// What activation needs from a plugin directory, checked before it is installed.
+fn check_plugin_dir(dir: &std::path::Path) -> Result<Manifest> {
+    if !dir.join("plugin.json").is_file() {
+        bail!("no plugin.json found: put it at the root of the archive or in a single top-level folder");
+    }
+    let m = Manifest::load(dir).map_err(|e| anyhow!("invalid plugin.json: {e}"))?;
+    if !dir.join(&m.main).is_file() {
+        bail!("main file '{}' named in plugin.json is missing", m.main);
+    }
+    migrate::validate_dir(&m.id, dir)?;
+    Ok(m)
 }
 
 fn info_json(e: &Entry) -> Value {

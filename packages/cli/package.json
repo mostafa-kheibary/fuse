@@ -1,0 +1,28 @@
+{
+  "name": "@fuse-cms/cli",
+  "version": "0.1.0",
+  "description": "Fuse CMS command line: the `cms` developer CLI, the server and the admin UI in one install",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "cms": "launcher.js"
+  },
+  "files": [
+    "launcher.js",
+    "admin"
+  ],
+  "engines": {
+    "node": ">=20.6"
+  },
+  "dependencies": {
+    "@fuse-cms/theme-tooling": "0.1.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mostafa-kheibary/fuse.git",
+    "directory": "packages/cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

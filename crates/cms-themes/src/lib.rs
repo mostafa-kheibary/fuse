@@ -72,6 +72,16 @@ pub struct Inner {
     cache: RwLock<HashMap<String, CachedPage>>,
     active: RwLock<Option<String>>,
     ready: OnceCell<()>,
+    /// Serializes theme uploads and deletes.
+    installing: tokio::sync::Mutex<()>,
+}
+
+/// Result of [`ThemeManager::install_archive`].
+pub struct Installed {
+    pub id: String,
+    pub upgraded: bool,
+    pub built: bool,
+    pub build_log: String,
 }
 
 /// Cheap-to-clone handle; also the axum state of the theme router.
@@ -89,7 +99,7 @@ impl ThemeManager {
     /// Uses the Node SSR worker. Spawns the cache-invalidation listener when called inside a tokio runtime.
     pub fn new(app: AppState) -> Self {
         data::set_loopback_port(&app.config.bind_addr);
-        let script = NodeSsrEngine::locate_script(&app.config.themes_dir);
+        let script = NodeSsrEngine::locate_script();
         Self::with_engine(app, Arc::new(NodeSsrEngine::new(script)))
     }
 
@@ -102,6 +112,7 @@ impl ThemeManager {
             cache: Default::default(),
             active: Default::default(),
             ready: OnceCell::new(),
+            installing: Default::default(),
         }));
         if tokio::runtime::Handle::try_current().is_ok() {
             let m2 = m.clone();
@@ -122,9 +133,9 @@ impl ThemeManager {
 
     // ---------- registry ----------
     pub fn scan(&self) -> Vec<ThemeInfo> {
-        let dir = &self.app.config.themes_dir;
+        let dir = self.app.config.themes_dir();
         let mut out = vec![];
-        if let Ok(rd) = std::fs::read_dir(dir) {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
                 let p = e.path();
                 let Ok(text) = std::fs::read_to_string(p.join("theme.json")) else { continue };
@@ -163,7 +174,7 @@ impl ThemeManager {
     pub async fn activate(&self, id: &str) -> anyhow::Result<()> {
         let t = self.theme(id).ok_or_else(|| anyhow::anyhow!("theme {id} not found"))?;
         if !t.built() {
-            anyhow::bail!("theme {id} has not been built (run `node themes-tooling/build.mjs themes/{id}`)");
+            anyhow::bail!("theme {id} has not been built (run `cms theme build {id}`)");
         }
         cms_core::settings::set(&self.app.pool, ACTIVE_THEME_KEY, &json!(id)).await?;
         *self.active.write().await = Some(id.to_string());
@@ -172,19 +183,70 @@ impl ThemeManager {
         Ok(())
     }
 
-    /// Run the Node build for a theme (themes-tooling/build.mjs) and refresh caches.
+    /// Run the Node build for a theme (build.mjs next to the SSR worker) and refresh caches.
     pub async fn build(&self, id: &str) -> anyhow::Result<String> {
         let t = self.theme(id).ok_or_else(|| anyhow::anyhow!("theme {id} not found"))?;
-        let script = NodeSsrEngine::locate_script(&self.app.config.themes_dir).with_file_name("build.mjs");
-        let node = std::env::var("FUSE_NODE").unwrap_or_else(|_| "node".into());
-        let out = tokio::process::Command::new(node).arg(script).arg(&t.dir).output().await?;
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        if !out.status.success() {
-            anyhow::bail!("theme build failed:\n{text}");
-        }
+        let text = build_dir(&t.dir).await?;
         let _ = self.engine.invalidate().await;
         self.invalidate_all().await;
         Ok(text)
+    }
+
+    /// Install or upgrade a theme from an uploaded .zip / .tar.gz into `DATA_DIR/themes/<id>`.
+    /// A theme without `dist/build.json` is built before it is moved into place. A failed build still
+    /// installs the theme (unbuilt), except when it would replace the active theme, which is kept.
+    /// Stored theme settings are keyed by id and stay as they are.
+    pub async fn install_archive(&self, bytes: axum::body::Bytes, file_name: String) -> cms_core::Result<Installed> {
+        use cms_core::Error;
+        let _g = self.installing.lock().await;
+        let tmp = self.app.config.tmp_dir();
+        let (unpacked, manifest) = tokio::task::spawn_blocking(move || -> cms_core::Result<_> {
+            let u = cms_core::archive::unpack(&bytes, &file_name, &tmp, Default::default())?;
+            let text = std::fs::read_to_string(u.root.join("theme.json"))
+                .map_err(|_| Error::BadRequest("no theme.json found: put it at the root of the archive or in a single top-level folder".into()))?;
+            let m = ThemeManifest::parse(&text).map_err(|e| Error::BadRequest(format!("invalid theme.json: {e}")))?;
+            if m.id.len() > 64 {
+                return Err(Error::BadRequest("theme id is longer than 64 characters".into()));
+            }
+            Ok((u, m))
+        })
+        .await
+        .map_err(|e| Error::Internal(e.to_string()))??;
+        let id = manifest.id.clone();
+        let (built, build_log) = if unpacked.root.join("dist/build.json").is_file() {
+            (true, "prebuilt (dist/build.json found), build skipped".to_string())
+        } else {
+            match build_dir(&unpacked.root).await {
+                Ok(log) => (true, log),
+                Err(e) => (false, e.to_string()),
+            }
+        };
+        if !built && self.active_id().await.as_deref() == Some(id.as_str()) {
+            return Err(Error::BadRequest(format!("theme '{id}' is active and the new version failed to build, so the installed version was kept.\n{build_log}")));
+        }
+        let upgraded = unpacked.install(&self.app.config.themes_dir().join(&id))?;
+        drop(unpacked);
+        let _ = self.engine.invalidate().await;
+        self.invalidate_all().await;
+        Ok(Installed { id, upgraded, built, build_log })
+    }
+
+    /// Delete an inactive theme's files, stored settings, revisions and static pages.
+    /// Returns the number of settings rows removed.
+    pub async fn delete(&self, id: &str) -> cms_core::Result<u64> {
+        use cms_core::Error;
+        let _g = self.installing.lock().await;
+        let t = self.theme(id).ok_or_else(|| Error::NotFound(format!("theme '{id}'")))?;
+        if self.active_id().await.as_deref() == Some(id) {
+            return Err(Error::Conflict(format!("theme '{id}' is active: activate another theme first")));
+        }
+        self.ready().await?;
+        tokio::fs::remove_dir_all(&t.dir).await?;
+        let pool = &self.app.pool;
+        let n = sqlx::query("DELETE FROM theme_settings WHERE theme = $1").bind(id).execute(pool).await?.rows_affected();
+        sqlx::query("DELETE FROM theme_revisions WHERE theme = $1").bind(id).execute(pool).await?;
+        let _ = tokio::fs::remove_dir_all(self.app.config.data_dir.join("static").join(id)).await;
+        Ok(n)
     }
 
     // ---------- cache ----------
@@ -334,9 +396,10 @@ impl ThemeManager {
             let ty = r.preload.iter().find(|p| p.op == "get").and_then(|p| p.ty.clone());
             let Some(ty) = ty else { continue };
             let slugs: Vec<String> = sqlx::query_scalar(
-                "SELECT slug FROM content WHERE content_type = $1 AND status = 'published' AND (published_at IS NULL OR published_at <= now())",
+                "SELECT slug FROM content WHERE content_type = $1 AND status = 'published' AND (published_at IS NULL OR published_at <= $2)",
             )
             .bind(&ty)
+            .bind(cms_core::db::now())
             .fetch_all(&self.app.pool)
             .await?;
             for s in slugs {
@@ -401,6 +464,21 @@ impl ThemeManager {
             }
         }
     }
+}
+
+/// Compile a theme directory with build.mjs (next to the SSR worker). Returns the build output.
+async fn build_dir(dir: &Path) -> anyhow::Result<String> {
+    let script = NodeSsrEngine::locate_script().with_file_name("build.mjs");
+    let node = std::env::var("FUSE_NODE").unwrap_or_else(|_| "node".into());
+    let run = tokio::process::Command::new(node).arg(script).arg(dir).kill_on_drop(true).output();
+    let out = tokio::time::timeout(std::time::Duration::from_secs(300), run)
+        .await
+        .map_err(|_| anyhow::anyhow!("theme build timed out after 5 minutes"))??;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() {
+        anyhow::bail!("theme build failed:\n{text}");
+    }
+    Ok(text)
 }
 
 fn static_file(root: &Path, path: &str) -> PathBuf {

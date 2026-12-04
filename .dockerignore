@@ -1,4 +1,8 @@
-target/
-data/
-node_modules/
 .git/
+.github/
+target/
+dist/
+data/
+docs/
+**/node_modules/
+**/dist/

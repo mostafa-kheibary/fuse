@@ -2,14 +2,14 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use axum::extract::{Path as AxPath, Query};
+use axum::extract::{DefaultBodyLimit, Multipart, Path as AxPath, Query};
 use axum::Extension;
 use axum::http::{header, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use cms_core::auth::{CurrentUser, OptionalUser};
-use cms_core::{ApiResult, Error};
+use cms_core::{archive, audit, ApiResult, Error};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -19,6 +19,8 @@ use crate::{store, ThemeInfo, ThemeManager, ASSET_PREFIX};
 pub fn router(m: ThemeManager) -> Router {
     Router::new()
         .route("/api/v1/themes", get(list_themes))
+        .route("/api/v1/themes/install", post(install).layer(DefaultBodyLimit::max(archive::MAX_UPLOAD_BYTES + 1024 * 1024)))
+        .route("/api/v1/themes/:id", delete(delete_theme))
         .route("/api/v1/themes/:id/activate", post(activate))
         .route("/api/v1/themes/:id/build", post(build))
         .route("/api/v1/themes/:id/generate-static", post(generate_static))
@@ -46,22 +48,45 @@ async fn editor_theme(m: &ThemeManager) -> ApiResult<ThemeInfo> {
 }
 
 // ---------- themes ----------
+fn theme_json(t: &ThemeInfo, active: Option<&str>) -> Value {
+    json!({
+        "id": t.manifest.id, "name": t.manifest.name, "version": t.manifest.version,
+        "description": t.manifest.description, "author": t.manifest.author,
+        "built": t.built(), "active": active == Some(t.manifest.id.as_str()),
+        "pages": t.build_info().map(|b| b["pages"].clone()).unwrap_or(json!([])),
+    })
+}
+
 async fn list_themes(Extension(m): Extension<ThemeManager>, u: CurrentUser) -> ApiResult<Json<Value>> {
     require_theme_admin(&u).await?;
     let active = m.active_id().await;
-    let items: Vec<Value> = m
-        .scan()
-        .into_iter()
-        .map(|t| {
-            json!({
-                "id": t.manifest.id, "name": t.manifest.name, "version": t.manifest.version,
-                "description": t.manifest.description, "author": t.manifest.author,
-                "built": t.built(), "active": active.as_deref() == Some(&t.manifest.id),
-                "pages": t.build_info().map(|b| b["pages"].clone()).unwrap_or(json!([])),
-            })
-        })
-        .collect();
+    let items: Vec<Value> = m.scan().iter().map(|t| theme_json(t, active.as_deref())).collect();
     Ok(Json(json!({"items": items, "active": active, "engine": m.engine.name()})))
+}
+
+/// Upload a theme archive (multipart field `file`). Same shape as one item of GET /themes plus
+/// `upgraded` and `build_log`; `built: false` means the build failed and `build_log` says why.
+async fn install(Extension(m): Extension<ThemeManager>, u: CurrentUser, mp: Multipart) -> ApiResult<Json<Value>> {
+    require_theme_admin(&u).await?;
+    let (name, bytes) = archive::read_upload(mp).await?;
+    let r = m.install_archive(bytes, name).await?;
+    let t = m.theme(&r.id).ok_or_else(|| Error::Internal(format!("theme {} missing after install", r.id)))?;
+    let action = if r.upgraded { "theme.upgraded" } else { "theme.installed" };
+    audit::log(&m.app.pool, Some(u.id), action, "theme", Some(&r.id), json!({"version": t.manifest.version, "built": r.built})).await;
+    m.app.events.emit("theme.installed", json!({"theme": r.id, "version": t.manifest.version, "upgraded": r.upgraded, "built": r.built}));
+    let mut v = theme_json(&t, m.active_id().await.as_deref());
+    v["built"] = json!(r.built && t.built());
+    v["upgraded"] = json!(r.upgraded);
+    v["build_log"] = json!(r.build_log);
+    Ok(Json(v))
+}
+
+async fn delete_theme(Extension(m): Extension<ThemeManager>, u: CurrentUser, AxPath(id): AxPath<String>) -> ApiResult<Json<Value>> {
+    require_theme_admin(&u).await?;
+    let settings = m.delete(&id).await?;
+    audit::log(&m.app.pool, Some(u.id), "theme.deleted", "theme", Some(&id), json!({"settings_deleted": settings})).await;
+    m.app.events.emit("theme.deleted", json!({"theme": id}));
+    Ok(Json(json!({"id": id, "deleted": true, "settings_deleted": settings})))
 }
 
 async fn activate(Extension(m): Extension<ThemeManager>, u: CurrentUser, AxPath(id): AxPath<String>) -> ApiResult<Json<Value>> {

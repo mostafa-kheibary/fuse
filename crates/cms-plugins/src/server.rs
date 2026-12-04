@@ -1,13 +1,13 @@
 //! HTTP surface: plugin routes at `/api/p/<plugin_id>/...`, plugin admin API and admin registry.
 use crate::manager::PluginManager;
 use axum::body::Body;
-use axum::extract::{FromRequestParts, Path, Query, Request};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Multipart, Path, Query, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use axum::{Extension, Json, Router};
 use cms_core::auth::{CurrentUser, OptionalUser};
-use cms_core::{AppState, Error};
+use cms_core::{archive, audit, AppState, Error};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -19,6 +19,7 @@ impl PluginManager {
             .route("/api/p/*rest", any(plugin_route))
             .route("/api/v1/plugins", get(list_plugins))
             .route("/api/v1/plugins/rescan", post(rescan))
+            .route("/api/v1/plugins/install", post(install).layer(DefaultBodyLimit::max(archive::MAX_UPLOAD_BYTES + 1024 * 1024)))
             .route("/api/v1/plugins/:id", get(get_plugin))
             .route("/api/v1/plugins/:id/activate", post(activate))
             .route("/api/v1/plugins/:id/deactivate", post(deactivate))
@@ -45,6 +46,20 @@ async fn rescan(user: CurrentUser, Extension(m): Extension<PluginManager>) -> Ap
     user.require("plugins.manage")?;
     m.discover().await.map_err(|e| Error::Internal(e.to_string()))?;
     Ok(Json(json!({ "plugins": m.list() })))
+}
+
+/// Upload a plugin archive (multipart field `file`). Same shape as GET /plugins/:id plus `upgraded`.
+async fn install(user: CurrentUser, State(state): State<AppState>, Extension(m): Extension<PluginManager>, mp: Multipart) -> ApiResult<Json<Value>> {
+    user.require("plugins.manage")?;
+    let (name, bytes) = archive::read_upload(mp).await?;
+    let (manifest, upgraded) = m.install_archive(bytes, name).await?;
+    let id = manifest.id;
+    let action = if upgraded { "plugin.upgraded" } else { "plugin.installed" };
+    audit::log(&state.pool, Some(user.id), action, "plugin", Some(&id), json!({ "version": manifest.version })).await;
+    state.events.emit("plugin.installed", json!({ "id": id, "version": manifest.version, "upgraded": upgraded }));
+    let mut v = m.get(&id).unwrap_or_else(|| json!({ "id": id }));
+    v["upgraded"] = json!(upgraded);
+    Ok(Json(v))
 }
 
 async fn activate(
@@ -74,8 +89,10 @@ async fn deactivate(user: CurrentUser, Path(id): Path<String>, Extension(m): Ext
     Ok(Json(m.get(&id).unwrap_or(Value::Null)))
 }
 
+/// Remove the plugin's files and state; its data tables and settings are dropped only with `?purge=1`.
 async fn uninstall(
     user: CurrentUser,
+    State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
     Extension(m): Extension<PluginManager>,
@@ -86,7 +103,8 @@ async fn uninstall(
     }
     let purge = matches!(q.get("purge").map(|s| s.as_str()), Some("1" | "true"));
     m.uninstall(&id, purge).await.map_err(|e| Error::BadRequest(e.to_string()))?;
-    Ok(Json(m.get(&id).unwrap_or(Value::Null)))
+    audit::log(&state.pool, Some(user.id), "plugin.uninstalled", "plugin", Some(&id), json!({ "purged": purge })).await;
+    Ok(Json(json!({ "id": id, "uninstalled": true, "purged": purge })))
 }
 
 /// Registered navigation/pages/widgets, filtered to what the current user may see.

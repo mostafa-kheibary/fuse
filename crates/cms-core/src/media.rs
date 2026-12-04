@@ -1,8 +1,8 @@
 //! Media library: validated uploads stored through a [`Storage`] backend.
 use serde_json::{json, Value};
-use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::db::{self, Pool};
 use crate::storage::{LocalStorage, Storage};
 use crate::{AppState, Error, Result};
 
@@ -75,20 +75,23 @@ pub async fn upload(state: &AppState, user: Option<Uuid>, name: &str, mime: &str
         if ext.is_empty() { String::new() } else { format!(".{ext}") }
     );
     storage(state).put(&key, bytes).await?;
-    let ins: std::result::Result<(Value,), sqlx::Error> = sqlx::query_as(
-        "INSERT INTO media (storage_key, original_name, mime, size, uploaded_by) VALUES ($1,$2,$3,$4,$5)
-         RETURNING jsonb_build_object('id',id,'url','/media/'||storage_key,'storage_key',storage_key,'original_name',original_name,
-           'mime',mime,'size',size,'alt',alt,'metadata',metadata,'created_at',created_at)",
+    let id = Uuid::new_v4();
+    let created = db::ts(now);
+    let ins = sqlx::query(
+        "INSERT INTO media (id, storage_key, original_name, mime, size, uploaded_by, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)",
     )
+    .bind(id.to_string())
     .bind(&key)
     .bind(name)
     .bind(&mime)
     .bind(bytes.len() as i64)
-    .bind(user)
-    .fetch_one(&state.pool)
+    .bind(user.map(|u| u.to_string()))
+    .bind(&created)
+    .execute(&state.pool)
     .await;
     match ins {
-        Ok((v,)) => {
+        Ok(_) => {
+            let v = to_json(id, &key, name, &mime, bytes.len() as i64, "", &json!({}), json!(created));
             state.events.emit("media.uploaded", v.clone());
             Ok(v)
         }
@@ -99,34 +102,49 @@ pub async fn upload(state: &AppState, user: Option<Uuid>, name: &str, mime: &str
     }
 }
 
-const SEL: &str = "SELECT jsonb_build_object('id',id,'url','/media/'||storage_key,'storage_key',storage_key,'original_name',original_name,
-  'mime',mime,'size',size,'alt',alt,'metadata',metadata,'created_at',created_at) FROM media";
+const SEL: &str = "SELECT id, storage_key, original_name, mime, size, alt, metadata, created_at FROM media";
 
-pub async fn list(pool: &PgPool, mime_prefix: Option<&str>, limit: i64, offset: i64) -> Result<Vec<Value>> {
-    let rows: Vec<(Value,)> = sqlx::query_as(&format!(
-        "{SEL} WHERE ($1::text IS NULL OR mime LIKE $1 || '%') ORDER BY created_at DESC LIMIT $2 OFFSET $3"
-    ))
-    .bind(mime_prefix)
-    .bind(limit.clamp(1, 200))
-    .bind(offset.max(0))
-    .fetch_all(pool)
-    .await?;
-    Ok(rows.into_iter().map(|r| r.0).collect())
+fn row_json(row: &db::Row) -> Value {
+    let mut v = db::row_to_json(row, &["metadata"], &[]);
+    v["url"] = json!(format!("/media/{}", v["storage_key"].as_str().unwrap_or_default()));
+    v
 }
 
-pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<Value>> {
-    let r: Option<(Value,)> = sqlx::query_as(&format!("{SEL} WHERE id=$1")).bind(id).fetch_optional(pool).await?;
-    Ok(r.map(|r| r.0))
+pub async fn list(pool: &Pool, mime_prefix: Option<&str>, limit: i64, offset: i64) -> Result<Vec<Value>> {
+    let (limit, offset) = (limit.clamp(1, 200), offset.max(0));
+    let rows = match mime_prefix {
+        Some(p) => {
+            sqlx::query(&format!("{SEL} WHERE mime LIKE $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3"))
+                .bind(format!("{p}%"))
+                .bind(limit)
+                .bind(offset)
+                .fetch_all(pool)
+                .await?
+        }
+        None => {
+            sqlx::query(&format!("{SEL} ORDER BY created_at DESC LIMIT $1 OFFSET $2"))
+                .bind(limit)
+                .bind(offset)
+                .fetch_all(pool)
+                .await?
+        }
+    };
+    Ok(rows.iter().map(row_json).collect())
 }
 
-pub async fn update_alt(pool: &PgPool, id: Uuid, alt: &str) -> Result<Value> {
-    sqlx::query("UPDATE media SET alt=$2 WHERE id=$1").bind(id).bind(alt).execute(pool).await?;
+pub async fn get(pool: &Pool, id: Uuid) -> Result<Option<Value>> {
+    let r = sqlx::query(&format!("{SEL} WHERE id=$1")).bind(id.to_string()).fetch_optional(pool).await?;
+    Ok(r.as_ref().map(row_json))
+}
+
+pub async fn update_alt(pool: &Pool, id: Uuid, alt: &str) -> Result<Value> {
+    sqlx::query("UPDATE media SET alt=$2 WHERE id=$1").bind(id.to_string()).bind(alt).execute(pool).await?;
     get(pool, id).await?.ok_or_else(|| Error::NotFound("media".into()))
 }
 
 pub async fn delete(state: &AppState, id: Uuid) -> Result<()> {
     let r: Option<(String,)> = sqlx::query_as("DELETE FROM media WHERE id=$1 RETURNING storage_key")
-        .bind(id)
+        .bind(id.to_string())
         .fetch_optional(&state.pool)
         .await?;
     let (key,) = r.ok_or_else(|| Error::NotFound("media".into()))?;

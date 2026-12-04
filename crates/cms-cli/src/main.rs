@@ -36,7 +36,7 @@ enum Cmd {
         #[arg(default_value = ".")]
         dir: PathBuf,
     },
-    /// Run the server with plugin/theme watching and validation
+    /// Run the server and upload ./plugins and ./themes to it, re-uploading whatever changes
     Dev {
         #[arg(long, default_value = "0.0.0.0:3000")]
         bind: String,
@@ -71,7 +71,7 @@ enum PluginCmd {
         #[arg(long, default_value = "plugins")]
         dir: PathBuf,
     },
-    /// Copy a plugin directory (or .zip) into PLUGINS_DIR
+    /// Validate a plugin directory and upload it to the server (an archive is uploaded as is)
     Install {
         path: PathBuf,
         #[arg(long)]
@@ -105,6 +105,12 @@ enum ThemeCmd {
     },
     /// Compile a theme via the theme build tooling (node)
     Build { theme: String },
+    /// Upload a theme directory or archive to the server, which builds it
+    Install {
+        path: PathBuf,
+        #[arg(long)]
+        activate: bool,
+    },
     /// Activate a theme (needs a running server)
     Activate { id: String },
 }
@@ -152,14 +158,12 @@ fn exit_status(s: std::process::ExitStatus) -> Result<()> {
     }
 }
 
-fn env_dir(var: &str, default: &str) -> PathBuf {
-    PathBuf::from(std::env::var(var).unwrap_or_else(|_| default.to_string()))
-}
+// The project's extension sources. The server keeps installed copies under its DATA_DIR.
 fn plugins_dir() -> PathBuf {
-    env_dir("PLUGINS_DIR", "./plugins")
+    PathBuf::from("plugins")
 }
 fn themes_dir() -> PathBuf {
-    env_dir("THEMES_DIR", "./themes")
+    PathBuf::from("themes")
 }
 
 // ---------- scaffolding ----------
@@ -212,7 +216,7 @@ fn init(dir: &Path) -> Result<()> {
     };
     put(
         ".env",
-        "DATABASE_URL=postgres://cms:password@localhost:5432/cms\nBIND_ADDR=0.0.0.0:3000\nDATA_DIR=./data\nPLUGINS_DIR=./plugins\nTHEMES_DIR=./themes\nADMIN_DIR=./admin/dist\n# CMS_URL=http://127.0.0.1:3000\n# CMS_EMAIL=admin@example.com\n# CMS_PASSWORD=change-me\n",
+        "# SQLite at DATA_DIR/fuse.db unless DATABASE_URL is set:\n# DATABASE_URL=postgres://cms:password@localhost:5432/cms\nBIND_ADDR=0.0.0.0:3000\nDATA_DIR=./data\n# ADMIN_DIR=./admin/dist\n# First administrator, created at startup if missing:\nADMIN_EMAIL=admin@example.com\nADMIN_PASSWORD=change-me-now\n# CMS_URL=http://127.0.0.1:3000\n# CMS_EMAIL=admin@example.com\n# CMS_PASSWORD=change-me\n",
     )?;
     put(
         ".luarc.json",
@@ -296,35 +300,16 @@ fn plugin(c: PluginCmd) -> Result<()> {
             }
             let m = m.unwrap();
             let out = out.unwrap_or_else(|| PathBuf::from(format!("{}-{}.zip", m["id"].as_str().unwrap(), m["version"].as_str().unwrap())));
-            pack(&dir, &out)?;
+            std::fs::write(&out, pack(&dir, &[])?)?;
             println!("Packed {}", out.display());
             Ok(())
         }
         PluginCmd::Install { path, activate } => {
-            let src = if path.extension().is_some_and(|e| e == "zip") {
-                let tmp = std::env::temp_dir().join(format!("fuse-install-{}", std::process::id()));
-                unzip(&path, &tmp)?;
-                tmp
-            } else {
-                path
-            };
-            let (r, m) = validate::validate_plugin(&src)?;
-            print_report(&src, &r);
-            if !r.ok() {
-                bail!("refusing to install an invalid plugin");
-            }
-            let m = m.unwrap();
-            let id = m["id"].as_str().unwrap().to_string();
-            let dest = plugins_dir().join(&id);
-            let same = dest.canonicalize().ok().is_some_and(|d| src.canonicalize().ok() == Some(d));
-            if !same {
-                if dest.exists() {
-                    std::fs::remove_dir_all(&dest)?;
-                }
-                copy_dir(&src, &dest)?;
-            }
-            println!("Installed {id} {} into {}", m["version"], dest.display());
-            if activate {
+            let v = upload_plugin(&path)?;
+            let id = v["id"].as_str().unwrap_or_default();
+            if v["active"] == json!(true) {
+                println!("{id} is active with the new version.");
+            } else if activate {
                 api_post(&format!("/api/v1/plugins/{id}/activate"), json!({}))?;
                 println!("Activated {id}");
             } else {
@@ -350,58 +335,71 @@ fn skip_entry(e: &walkdir::DirEntry) -> bool {
     !(n == "node_modules" || n == ".git" || n.ends_with(".zip"))
 }
 
-fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
-    for e in walkdir::WalkDir::new(src).into_iter().filter_entry(skip_entry) {
-        let e = e?;
-        let rel = e.path().strip_prefix(src)?;
-        let to = dst.join(rel);
-        if e.file_type().is_dir() {
-            std::fs::create_dir_all(&to)?;
-        } else {
-            std::fs::copy(e.path(), &to)?;
-        }
-    }
-    Ok(())
-}
-
-fn pack(dir: &Path, out: &Path) -> Result<()> {
+/// Zip a directory in memory, leaving out `skip` folders at its top level.
+fn pack(dir: &Path, skip: &[&str]) -> Result<Vec<u8>> {
     use std::io::Write;
-    let file = std::fs::File::create(out)?;
-    let mut z = zip::ZipWriter::new(file);
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    let out_abs = out.canonicalize()?;
-    for e in walkdir::WalkDir::new(dir).into_iter().filter_entry(skip_entry) {
+    let walk = walkdir::WalkDir::new(dir).into_iter().filter_entry(|e| skip_entry(e) && !(e.depth() == 1 && skip.iter().any(|s| e.file_name() == *s)));
+    for e in walk {
         let e = e?;
-        if !e.file_type().is_file() || e.path().canonicalize()? == out_abs {
+        if !e.file_type().is_file() {
             continue;
         }
         let rel = e.path().strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
         z.start_file(rel, opts)?;
         z.write_all(&std::fs::read(e.path())?)?;
     }
-    z.finish()?;
-    Ok(())
+    Ok(z.finish()?.into_inner())
 }
 
-fn unzip(zip_path: &Path, dst: &Path) -> Result<()> {
-    let mut a = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
-    if dst.exists() {
-        std::fs::remove_dir_all(dst)?;
-    }
-    for i in 0..a.len() {
-        let mut f = a.by_index(i)?;
-        let Some(rel) = f.enclosed_name() else { continue };
-        let to = dst.join(rel);
-        if f.is_dir() {
-            std::fs::create_dir_all(&to)?;
-        } else {
-            if let Some(p) = to.parent() {
-                std::fs::create_dir_all(p)?;
-            }
-            std::io::copy(&mut f, &mut std::fs::File::create(&to)?)?;
+/// A file name for the upload: the archive's own, or `<id>.zip` for a packed directory.
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "upload".into())
+}
+
+/// Validate a plugin directory and upload it as a zip, or upload an archive as is (the server
+/// validates it). Returns the server's answer.
+fn upload_plugin(path: &Path) -> Result<Value> {
+    let (name, bytes) = if path.is_dir() {
+        let (r, _) = validate::validate_plugin(path)?;
+        print_report(path, &r);
+        if !r.ok() {
+            bail!("refusing to install an invalid plugin");
         }
+        (format!("{}.zip", file_name(path)), pack(path, &[])?)
+    } else {
+        (file_name(path), std::fs::read(path).with_context(|| format!("reading {}", path.display()))?)
+    };
+    let v = api_upload("/api/v1/plugins/install", &name, bytes)?;
+    let id = v["id"].as_str().ok_or_else(|| anyhow!("unexpected server response: {v}"))?;
+    let verb = if v["upgraded"] == json!(true) { "Upgraded" } else { "Installed" };
+    println!("{verb} plugin {id} {}", v["version"].as_str().unwrap_or(""));
+    Ok(v)
+}
+
+/// Upload a theme directory (without its dist/, so the server builds it) or archive. Returns the
+/// server's answer.
+fn upload_theme(path: &Path) -> Result<Value> {
+    let (name, bytes) = if path.is_dir() {
+        let r = validate::validate_theme(path)?;
+        print_report(path, &r);
+        if !r.ok() {
+            bail!("refusing to install an invalid theme");
+        }
+        (format!("{}.zip", file_name(path)), pack(path, &["dist"])?)
+    } else {
+        (file_name(path), std::fs::read(path).with_context(|| format!("reading {}", path.display()))?)
+    };
+    let v = api_upload("/api/v1/themes/install", &name, bytes)?;
+    let id = v["id"].as_str().unwrap_or("?");
+    let verb = if v["upgraded"] == json!(true) { "Upgraded" } else { "Installed" };
+    println!("{verb} theme {id} {}", v["version"].as_str().unwrap_or(""));
+    if v["built"] != json!(true) {
+        println!("{}", v["build_log"].as_str().unwrap_or(""));
+        println!("The theme is installed but its build failed; fix it and install again.");
     }
-    Ok(())
+    Ok(v)
 }
 
 // ---------- themes ----------
@@ -429,6 +427,15 @@ fn theme(c: ThemeCmd) -> Result<()> {
             }
             build_theme(&dir)
         }
+        ThemeCmd::Install { path, activate } => {
+            let v = upload_theme(&path)?;
+            if activate && v["built"] == json!(true) {
+                let id = v["id"].as_str().unwrap_or_default();
+                api_post(&format!("/api/v1/themes/{id}/activate"), json!({}))?;
+                println!("Activated theme {id}");
+            }
+            Ok(())
+        }
         ThemeCmd::Activate { id } => {
             api_post(&format!("/api/v1/themes/{id}/activate"), json!({}))?;
             println!("Activated theme {id}");
@@ -440,7 +447,15 @@ fn theme(c: ThemeCmd) -> Result<()> {
 /// Theme compilation is owned by the theme tooling (node). Override with CMS_THEME_BUILD ("node path/to/build.mjs").
 fn build_theme(dir: &Path) -> Result<()> {
     let dir = dir.canonicalize()?;
-    let tooling = env_dir("THEMES_TOOLING_DIR", "./themes-tooling");
+    let tooling = match std::env::var_os("THEMES_TOOLING_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        // the Fuse repo itself, or a project that installed the tooling from npm
+        None => ["packages/theme-tooling", "node_modules/@fuse-cms/theme-tooling"]
+            .iter()
+            .map(|dir| PathBuf::from(*dir))
+            .find(|dir| dir.is_dir())
+            .unwrap_or_else(|| PathBuf::from("packages/theme-tooling")),
+    };
     let mut cmd = if let Ok(custom) = std::env::var("CMS_THEME_BUILD") {
         let mut parts = custom.split_whitespace();
         let mut c = Command::new(parts.next().ok_or_else(|| anyhow!("CMS_THEME_BUILD is empty"))?);
@@ -454,7 +469,8 @@ fn build_theme(dir: &Path) -> Result<()> {
         match script {
             Some(s) => {
                 let mut c = Command::new("node");
-                c.arg(s);
+                // absolute, because the build runs with the theme directory as its working directory
+                c.arg(s.canonicalize().unwrap_or(s));
                 c
             }
             None if dir.join("package.json").is_file() => {
@@ -540,30 +556,55 @@ fn fingerprint(dirs: &[PathBuf]) -> u128 {
     h
 }
 
+/// Plugin and theme directories of the project.
+fn project_extensions() -> Vec<PathBuf> {
+    let mut out = vec![];
+    for (dir, manifest) in [(plugins_dir(), "plugin.json"), (themes_dir(), "theme.json")] {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            let mut found: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.join(manifest).is_file()).collect();
+            found.sort();
+            out.extend(found);
+        }
+    }
+    out
+}
+
 fn dev(bind: &str) -> Result<()> {
     load_dotenv();
-    println!("cms dev: validating plugins");
-    validate_all_plugins()?;
+    // Upload to the server started here, as the administrator from .env unless CMS_EMAIL/CMS_PASSWORD are set.
+    let base = format!("http://{}", bind.replace("0.0.0.0", "127.0.0.1"));
+    std::env::set_var("CMS_URL", &base);
+    for (var, fallback) in [("CMS_EMAIL", "ADMIN_EMAIL"), ("CMS_PASSWORD", "ADMIN_PASSWORD")] {
+        if let (Err(_), Ok(v)) = (std::env::var(var), std::env::var(fallback)) {
+            std::env::set_var(var, v);
+        }
+    }
     let mut c = server_cmd()?;
     c.env("BIND_ADDR", bind).env("CMS_DEV", "1").env("RUST_LOG", std::env::var("RUST_LOG").unwrap_or("info,cms=debug".into()));
     let mut child = c.stdin(Stdio::null()).spawn().context("spawning cms-server")?;
-    let dirs = vec![plugins_dir(), themes_dir()];
-    let mut last = fingerprint(&dirs);
-    println!("cms dev: watching {} and {} (Ctrl-C to stop)", dirs[0].display(), dirs[1].display());
-    loop {
-        std::thread::sleep(std::time::Duration::from_millis(1000));
+    // Wait for the server (a first `cargo run` may compile for a while).
+    while ureq::get(&format!("{base}/healthz")).timeout(std::time::Duration::from_secs(2)).call().is_err() {
         if let Some(st) = child.try_wait()? {
             return exit_status(st);
         }
-        let now = fingerprint(&dirs);
-        if now != last {
-            last = now;
-            println!("cms dev: change detected");
-            let _ = validate_all_plugins();
-            // best effort hot reload; servers without the endpoint just ignore it
-            if api_post("/api/v1/plugins/reload", json!({})).is_err() {
-                println!("cms dev: (hot reload endpoint unavailable; restart the plugin via `cms plugin activate`)");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    println!("cms dev: uploading ./plugins and ./themes, then watching them (Ctrl-C to stop)");
+    let mut seen: std::collections::HashMap<PathBuf, u128> = Default::default();
+    loop {
+        for dir in project_extensions() {
+            let now = fingerprint(std::slice::from_ref(&dir));
+            if seen.insert(dir.clone(), now) == Some(now) {
+                continue;
             }
+            let r = if dir.join("plugin.json").is_file() { upload_plugin(&dir).map(|_| ()) } else { upload_theme(&dir).map(|_| ()) };
+            if let Err(e) = r {
+                eprintln!("cms dev: {}: {e:#}", dir.display());
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        if let Some(st) = child.try_wait()? {
+            return exit_status(st);
         }
     }
 }
@@ -589,9 +630,9 @@ fn build() -> Result<()> {
             }
         }
     }
-    if Path::new("admin/package.json").is_file() {
+    if Path::new("apps/admin/package.json").is_file() {
         println!("building admin UI");
-        exit_status(Command::new("npm").args(["run", "build"]).current_dir("admin").status()?)?;
+        exit_status(Command::new("npm").args(["run", "build"]).current_dir("apps/admin").status()?)?;
     }
     if Path::new("crates/cms-server").is_dir() {
         println!("building cms-server (release)");
@@ -626,16 +667,36 @@ fn session_cookie(base: &str) -> Result<Option<String>> {
 }
 
 fn api_post(path: &str, body: Value) -> Result<Value> {
+    api_send(path, None, body.to_string().into_bytes())
+}
+
+/// POST a file as multipart/form-data (field `file`).
+fn api_upload(path: &str, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
+    let boundary = format!("fuse-{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let head = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n",
+        file_name.replace(['"', '\r', '\n'], "")
+    );
+    let mut body = head.into_bytes();
+    body.extend_from_slice(&bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    api_send(path, Some(&format!("multipart/form-data; boundary={boundary}")), body)
+}
+
+/// POST `body` (JSON unless `content_type` says otherwise) with the CLI's credentials.
+fn api_send(path: &str, content_type: Option<&str>, body: Vec<u8>) -> Result<Value> {
     let base = api_base();
-    let mut req = ureq::post(&format!("{base}{path}"));
+    let mut req = ureq::post(&format!("{base}{path}")).set("Content-Type", content_type.unwrap_or("application/json"));
     if let Some(c) = session_cookie(&base)? {
         req = req.set("Cookie", &c);
     }
-    match req.send_json(body) {
+    match req.send_bytes(&body) {
         Ok(r) => Ok(r.into_json().unwrap_or(Value::Null)),
         Err(ureq::Error::Status(code, r)) => {
             let body = r.into_string().unwrap_or_default();
-            bail!("{path} returned HTTP {code}: {body} (set CMS_EMAIL/CMS_PASSWORD or CMS_TOKEN for an admin user)")
+            let msg = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["error"]["message"].as_str().map(String::from)).unwrap_or(body);
+            let hint = if matches!(code, 401 | 403) { " (set CMS_EMAIL/CMS_PASSWORD or CMS_TOKEN for an admin user)" } else { "" };
+            bail!("{path} returned HTTP {code}: {msg}{hint}")
         }
         Err(e) => bail!("cannot reach the server at {base}: {e} (is `cms start` running? set CMS_URL)"),
     }

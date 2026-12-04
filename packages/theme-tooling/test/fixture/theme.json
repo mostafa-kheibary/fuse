@@ -1,0 +1,6 @@
+{
+  "id": "fixture",
+  "name": "Fixture",
+  "version": "0.0.0",
+  "routes": [{ "pattern": "/", "page": "Home" }]
+}

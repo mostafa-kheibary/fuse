@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::{self, CurrentUser, OptionalUser};
+use crate::db;
 use crate::{audit, roles, settings, AppState, Error, Result};
 
 pub fn routes() -> Router<AppState> {
@@ -28,7 +29,7 @@ fn user_json(u: &CurrentUser) -> Value {
 }
 
 async fn login(State(st): State<AppState>, jar: CookieJar, headers: HeaderMap, Json(b): Json<Login>) -> Result<(CookieJar, Json<Value>)> {
-    let row: Option<(uuid::Uuid, String, String, String, bool)> =
+    let row: Option<(String, String, String, String, i64)> =
         sqlx::query_as("SELECT id, email, display_name, password_hash, active FROM users WHERE lower(email)=lower($1)")
             .bind(b.email.trim())
             .fetch_optional(&st.pool)
@@ -36,7 +37,7 @@ async fn login(State(st): State<AppState>, jar: CookieJar, headers: HeaderMap, J
     // Always verify something to keep timing similar for unknown users.
     let dummy = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmE";
     let (ok, found) = match &row {
-        Some((_, _, _, h, active)) => (auth::verify_password(&b.password, h).await && *active, true),
+        Some((_, _, _, h, active)) => (auth::verify_password(&b.password, h).await && *active != 0, true),
         None => {
             auth::verify_password(&b.password, dummy).await;
             (false, false)
@@ -47,6 +48,7 @@ async fn login(State(st): State<AppState>, jar: CookieJar, headers: HeaderMap, J
         return Err(Error::Unauthorized);
     }
     let (id, email, name, _, _) = row.unwrap();
+    let id = db::uuid(&id)?;
     let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok());
     let token = auth::create_session(&st.pool, id, st.config.session_ttl_hours, ua).await?;
     let user = auth::load_user(&st.pool, id, email, name).await?;
@@ -90,8 +92,7 @@ async fn register(State(st): State<AppState>, jar: CookieJar, Json(b): Json<Regi
     validate_credentials(&b.email, &b.password)?;
     let hash = auth::hash_password(&b.password).await?;
     // The first user ever becomes administrator; afterwards registration must be enabled.
-    let mut tx = st.pool.begin().await?;
-    sqlx::query("LOCK TABLE users IN EXCLUSIVE MODE").execute(&mut *tx).await?;
+    let mut tx = db::begin(&st.pool).await?;
     let (count,): (i64,) = sqlx::query_as("SELECT count(*) FROM users").fetch_one(&mut *tx).await?;
     let first = count == 0;
     if !first {
@@ -101,11 +102,14 @@ async fn register(State(st): State<AppState>, jar: CookieJar, Json(b): Json<Regi
         }
     }
     let name = b.display_name.clone().unwrap_or_else(|| b.email.split('@').next().unwrap_or("").to_string());
-    let (id,): (uuid::Uuid,) = sqlx::query_as("INSERT INTO users (email, display_name, password_hash) VALUES ($1,$2,$3) RETURNING id")
+    let id = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$5)")
+        .bind(id.to_string())
         .bind(b.email.trim())
         .bind(&name)
         .bind(hash)
-        .fetch_one(&mut *tx)
+        .bind(db::now())
+        .execute(&mut *tx)
         .await?;
     tx.commit().await?;
     roles::assign(&st.pool, id, if first { "administrator" } else { "subscriber" }).await?;
@@ -124,12 +128,12 @@ struct ChangePw {
 
 async fn change_password(State(st): State<AppState>, user: CurrentUser, Json(b): Json<ChangePw>) -> Result<Json<Value>> {
     validate_credentials(&user.email, &b.new_password)?;
-    let (h,): (String,) = sqlx::query_as("SELECT password_hash FROM users WHERE id=$1").bind(user.id).fetch_one(&st.pool).await?;
+    let (h,): (String,) = sqlx::query_as("SELECT password_hash FROM users WHERE id=$1").bind(user.id.to_string()).fetch_one(&st.pool).await?;
     if !auth::verify_password(&b.current_password, &h).await {
         return Err(Error::Forbidden("current password is incorrect".into()));
     }
     let nh = auth::hash_password(&b.new_password).await?;
-    sqlx::query("UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1").bind(user.id).bind(nh).execute(&st.pool).await?;
+    sqlx::query("UPDATE users SET password_hash=$2, updated_at=$3 WHERE id=$1").bind(user.id.to_string()).bind(nh).bind(db::now()).execute(&st.pool).await?;
     audit::log(&st.pool, Some(user.id), "auth.password_changed", "user", Some(&user.id.to_string()), json!({})).await;
     Ok(Json(json!({"ok": true})))
 }

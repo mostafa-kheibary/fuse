@@ -1,34 +1,21 @@
+# Fuse with the default SQLite database, kept in the `fuse-data` volume.
+#   docker compose up -d                 build from this checkout and start
+# For PostgreSQL instead:
+#   docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d
 services:
   cms:
     build: .
+    image: fuse:local
     ports:
       - "3000:3000"
     environment:
-      DATABASE_URL: postgres://cms:${POSTGRES_PASSWORD:-change-me}@db:5432/cms
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
-      - ./data:/app/data
-      - ./plugins:/app/plugins
-    depends_on:
-      db:
-        condition: service_healthy
-    restart: unless-stopped
-
-  db:
-    image: postgres:17
-    environment:
-      POSTGRES_DB: cms
-      POSTGRES_USER: cms
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U cms -d cms"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      - fuse-data:/app/data   # database, media, installed plugins and themes
     restart: unless-stopped
 
 volumes:
-  postgres_data:
+  fuse-data:

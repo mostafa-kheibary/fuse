@@ -1,0 +1,260 @@
+@import "tailwindcss";
+
+/* Fuse admin design tokens: neutral zinc surfaces, near-black primary, indigo for data. See apps/admin/DESIGN.md. */
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --paper: #ffffff;      /* page background */
+  --sheet: #ffffff;      /* cards, inputs, dialogs */
+  --side: #fafafa;       /* sidebar and secondary panes */
+  --hover: #f4f4f5;      /* hover and selected rows */
+  --rule: #e4e4e7;       /* borders and hairlines */
+  --edge: #d4d4d8;       /* control borders */
+  --ink: #09090b;
+  --ink-muted: #71717a;
+  --accent: #18181b;     /* primary button, focus ring */
+  --accent-strong: #27272a;
+  --on-accent: #fafafa;
+  --brand: #6366f1;      /* charts, highlights */
+  --brand-soft: #e0e7ff;
+  --link: #4f46e5;
+  --danger: #dc2626;
+  --danger-strong: #b91c1c;
+  --on-danger: #ffffff;
+  --warning: #b45309;
+  --success: #15803d;
+  --ring: rgb(24 24 27 / 0.18);
+  --card-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+  --float-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.06), 0 12px 32px -4px rgb(0 0 0 / 0.12);
+}
+
+.dark {
+  color-scheme: dark;
+  --paper: #09090b;
+  --sheet: #0f0f11;
+  --side: #0c0c0e;
+  --hover: #1c1c1f;
+  --rule: #27272a;
+  --edge: #3f3f46;
+  --ink: #fafafa;
+  --ink-muted: #a1a1aa;
+  --accent: #fafafa;
+  --accent-strong: #e4e4e7;
+  --on-accent: #09090b;
+  --brand: #818cf8;
+  --brand-soft: #1e1b4b;
+  --link: #a5b4fc;
+  --danger: #f87171;
+  --danger-strong: #ef4444;
+  --on-danger: #09090b;
+  --warning: #fbbf24;
+  --success: #4ade80;
+  --ring: rgb(250 250 250 / 0.22);
+  --card-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+  --float-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.4), 0 16px 40px -4px rgb(0 0 0 / 0.6);
+}
+
+@theme {
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* Headings used to be serif; they now share the interface face. */
+  --font-serif: var(--font-sans);
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-paper: var(--paper);
+  --color-sheet: var(--sheet);
+  --color-side: var(--side);
+  --color-hover: var(--hover);
+  --color-rule: var(--rule);
+  --color-edge: var(--edge);
+  --color-ink: var(--ink);
+  --color-muted: var(--ink-muted);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-on-accent: var(--on-accent);
+  --color-brand: var(--brand);
+  --color-brand-soft: var(--brand-soft);
+  --color-danger: var(--danger);
+  --color-warning: var(--warning);
+  --color-success: var(--success);
+
+  --text-dense: 13px;
+  --text-dense--line-height: 1.45;
+  --text-ui: 14px;
+  --text-ui--line-height: 1.5;
+  --text-field: 14px;
+  --text-field--line-height: 1.4;
+  --text-section: 16px;
+  --text-section--line-height: 1.35;
+  --text-title: 30px;
+  --text-title--line-height: 1.15;
+
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --shadow-float: var(--float-shadow);
+  --shadow-card: var(--card-shadow);
+}
+
+@layer base {
+  html {
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 87.5%;
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+  body { min-height: 100dvh; }
+  ::selection { background: var(--brand-soft); color: var(--ink); }
+
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  [tabindex="-1"]:focus { outline: none; }
+
+  a { color: var(--link); text-underline-offset: 3px; }
+  a:hover { text-decoration-thickness: 1.5px; }
+
+  a[href], button, summary, select, label[for],
+  label:has(> input[type="checkbox"], > input[type="radio"]),
+  [role="button"], [role="tab"], [role="switch"], [role="menuitem"],
+  input[type="checkbox"], input[type="radio"], input[type="file"], input[type="color"] {
+    cursor: pointer;
+  }
+  :disabled, [aria-disabled="true"], label:has(> input:disabled) { cursor: not-allowed; }
+
+  input[type="checkbox"], input[type="radio"] {
+    accent-color: var(--accent);
+    width: 16px;
+    height: 16px;
+    flex: none;
+  }
+
+  h1, h2, h3 { text-wrap: balance; letter-spacing: -0.01em; }
+  p { text-wrap: pretty; }
+  .tnum, td, dd { font-variant-numeric: tabular-nums; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  /* Buttons: 8px radius, 36px tall (44px on coarse pointers). */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: 36px; padding: 0 14px;
+    border: 1px solid var(--rule); border-radius: var(--radius-control);
+    background: var(--sheet); color: var(--ink);
+    font: 500 14px/1 var(--font-sans); white-space: nowrap; text-decoration: none;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+    transition: background-color 120ms, border-color 120ms, color 120ms, box-shadow 120ms;
+  }
+  .btn:hover:not(:disabled) { background: var(--hover); }
+  .btn:active:not(:disabled) { transform: translateY(0.5px); }
+  .btn:disabled, .btn[aria-disabled="true"] { opacity: 0.5; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent); }
+  .btn-danger { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
+  .btn-danger:hover:not(:disabled) { background: var(--danger-strong); border-color: var(--danger-strong); color: var(--on-danger); }
+  .btn-quiet { border-color: transparent; background: transparent; color: var(--ink); padding: 0 10px; box-shadow: none; }
+  .btn-quiet:hover:not(:disabled) { background: var(--hover); }
+  .btn-quiet.is-danger { color: var(--danger); }
+  .btn-sm { min-height: 32px; padding: 0 10px; font-size: 13px; }
+  .btn-quiet.btn-sm { padding: 0 8px; }
+  .btn-icon { width: 36px; padding: 0; }
+  .btn:focus-within:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
+  @media (pointer: coarse) {
+    .btn, .btn-sm { min-height: 44px; }
+    .btn-icon { width: 44px; }
+  }
+
+  /* Form controls. */
+  .control {
+    display: block; width: 100%; min-height: 36px;
+    padding: 7px 12px;
+    border: 1px solid var(--rule); border-radius: var(--radius-control);
+    background: var(--sheet); color: var(--ink);
+    font: 400 14px/1.4 var(--font-sans);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.03);
+    transition: border-color 120ms, box-shadow 120ms;
+  }
+  .control:hover:not(:disabled) { border-color: var(--edge); }
+  .control:focus-visible { outline: none; border-color: var(--ink-muted); box-shadow: 0 0 0 3px var(--ring); }
+  .control:disabled, .control[readonly] { background: var(--hover); color: var(--ink-muted); }
+  .control[aria-invalid="true"] { border-color: var(--danger); }
+  .control[aria-invalid="true"]:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 22%, transparent); }
+  .control::placeholder { color: var(--ink-muted); opacity: 1; }
+  textarea.control { min-height: 80px; resize: vertical; }
+  select.control { padding-right: 32px; }
+  .control-sm { min-height: 32px; padding: 5px 10px; font-size: 13px; }
+  @media (pointer: coarse) { .control { min-height: 44px; } }
+
+  .field-label { display: block; margin-bottom: 6px; font-weight: 500; font-size: 14px; color: var(--ink); }
+  .field-hint { margin-top: 6px; font-size: 13px; color: var(--ink-muted); }
+  .field-error { margin-top: 6px; font-size: 13px; color: var(--danger); font-weight: 500; }
+
+  /* Cards: the main surface for grouped content. */
+  .card {
+    border: 1px solid var(--rule); border-radius: var(--radius-card);
+    background: var(--sheet); box-shadow: var(--card-shadow);
+  }
+  .card-pad { padding: 20px 24px; }
+  .card-title { font-size: 16px; font-weight: 600; line-height: 1.35; letter-spacing: -0.01em; }
+  .card-desc { margin-top: 2px; font-size: 14px; color: var(--ink-muted); }
+
+  .section-title {
+    font: 600 16px/1.35 var(--font-sans); letter-spacing: -0.01em;
+    padding-bottom: 10px; margin-bottom: 4px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .card .section-title { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
+  .label-sm { font-size: 13px; font-weight: 600; color: var(--ink); }
+  .meta { font-size: 13px; color: var(--ink-muted); }
+  .mono { font-family: var(--font-mono); font-size: 12.5px; }
+  .kbd {
+    display: inline-flex; align-items: center; height: 20px; padding: 0 5px;
+    border: 1px solid var(--rule); border-radius: 5px; background: var(--hover);
+    font: 500 11px/1 var(--font-sans); color: var(--ink-muted);
+  }
+  .avatar {
+    display: inline-flex; align-items: center; justify-content: center; flex: none;
+    width: 32px; height: 32px; border-radius: 8px;
+    font-size: 12px; font-weight: 600; letter-spacing: 0.02em;
+  }
+
+  /* Tables: muted header band, light row rules, hover tint. Under 720px rows stack into labelled blocks. */
+  .ruled { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .ruled th {
+    text-align: left; font-weight: 500; color: var(--ink-muted); font-size: 13px;
+    padding: 10px 12px; border-bottom: 1px solid var(--rule);
+    white-space: nowrap;
+  }
+  .ruled td { padding: 12px; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+  .ruled tbody tr:last-child td { border-bottom: 0; }
+  .ruled th:first-child, .ruled td:first-child { padding-left: 16px; }
+  .ruled th:last-child, .ruled td:last-child { padding-right: 16px; }
+  @media (hover: hover) { .ruled tbody tr:hover { background: color-mix(in srgb, var(--hover) 70%, transparent); } }
+  .ruled .cell-actions { text-align: right; white-space: nowrap; }
+  @media (min-width: 720px) {
+    /* A table that is the direct child of a page wraps itself in a card. */
+    .ruled { border: 1px solid var(--rule); border-radius: var(--radius-card); border-collapse: separate; border-spacing: 0; overflow: hidden; background: var(--sheet); box-shadow: var(--card-shadow); }
+    .ruled thead th { background: color-mix(in srgb, var(--hover) 55%, var(--sheet)); }
+  }
+  @media (max-width: 719.98px) {
+    .ruled.stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .ruled.stack, .ruled.stack tbody, .ruled.stack tr, .ruled.stack td { display: block; width: 100%; }
+    .ruled.stack tr { padding: 12px 0; border-bottom: 1px solid var(--rule); }
+    .ruled.stack td { border: 0; padding: 3px 0; }
+    .ruled.stack td[data-label]:not(.cell-primary)::before {
+      content: attr(data-label); display: inline-block; min-width: 96px; color: var(--ink-muted); font-weight: 500;
+    }
+    .ruled.stack .cell-actions { text-align: left; padding-top: 8px; white-space: normal; }
+  }
+}

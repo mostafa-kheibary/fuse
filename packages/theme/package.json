@@ -1,0 +1,23 @@
+{
+  "name": "@fuse-cms/theme",
+  "version": "0.1.0",
+  "description": "Runtime API for Fuse CMS themes: cms.field, cms.content, cms.data, cms.site, cms.response",
+  "license": "MIT",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mostafa-kheibary/fuse.git",
+    "directory": "packages/theme"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

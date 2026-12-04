@@ -9,9 +9,9 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use rand::RngCore;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::db::{self, Pool};
 use crate::{AppState, Error, Result};
 
 pub const SESSION_COOKIE: &str = "fuse_session";
@@ -67,24 +67,24 @@ fn hash_token(token: &str) -> String {
 }
 
 /// Create a session; returns the opaque token (only the SHA-256 is stored).
-pub async fn create_session(pool: &PgPool, user_id: Uuid, ttl_hours: i64, ua: Option<&str>) -> Result<String> {
+pub async fn create_session(pool: &Pool, user_id: Uuid, ttl_hours: i64, ua: Option<&str>) -> Result<String> {
     let mut b = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut b);
     let token = hex::encode(b);
-    sqlx::query(
-        "INSERT INTO sessions (token_hash, user_id, expires_at, user_agent)
-         VALUES ($1,$2, now() + make_interval(hours => $3::int), $4)",
-    )
-    .bind(hash_token(&token))
-    .bind(user_id)
-    .bind(ttl_hours as i32)
-    .bind(ua)
-    .execute(pool)
-    .await?;
+    let now = chrono::Utc::now();
+    sqlx::query("INSERT INTO sessions (id, token_hash, user_id, user_agent, created_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6)")
+        .bind(db::new_id())
+        .bind(hash_token(&token))
+        .bind(user_id.to_string())
+        .bind(ua)
+        .bind(db::ts(now))
+        .bind(db::ts(now + chrono::Duration::hours(ttl_hours)))
+        .execute(pool)
+        .await?;
     Ok(token)
 }
 
-pub async fn destroy_session(pool: &PgPool, token: &str) -> Result<()> {
+pub async fn destroy_session(pool: &Pool, token: &str) -> Result<()> {
     sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
         .bind(hash_token(token))
         .execute(pool)
@@ -114,25 +114,26 @@ pub fn clear_cookie() -> Cookie<'static> {
 }
 
 /// Load the user (with roles and permissions) behind a session token, if valid.
-pub async fn user_from_token(pool: &PgPool, token: &str) -> Result<Option<CurrentUser>> {
-    let row: Option<(Uuid, String, String)> = sqlx::query_as(
+pub async fn user_from_token(pool: &Pool, token: &str) -> Result<Option<CurrentUser>> {
+    let row: Option<(String, String, String)> = sqlx::query_as(
         "SELECT u.id, u.email, u.display_name FROM sessions s JOIN users u ON u.id = s.user_id
-         WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active",
+         WHERE s.token_hash = $1 AND s.expires_at > $2 AND u.active = 1",
     )
     .bind(hash_token(token))
+    .bind(db::now())
     .fetch_optional(pool)
     .await?;
     match row {
-        Some((id, email, display_name)) => Ok(Some(load_user(pool, id, email, display_name).await?)),
+        Some((id, email, display_name)) => Ok(Some(load_user(pool, db::uuid(&id)?, email, display_name).await?)),
         None => Ok(None),
     }
 }
 
-pub async fn load_user(pool: &PgPool, id: Uuid, email: String, display_name: String) -> Result<CurrentUser> {
+pub async fn load_user(pool: &Pool, id: Uuid, email: String, display_name: String) -> Result<CurrentUser> {
     let roles: Vec<(String,)> = sqlx::query_as(
         "SELECT r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $1 ORDER BY r.name",
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_all(pool)
     .await?;
     let perms: Vec<(String,)> = sqlx::query_as(
@@ -140,7 +141,7 @@ pub async fn load_user(pool: &PgPool, id: Uuid, email: String, display_name: Str
          JOIN role_permissions rp ON rp.role_id = ur.role_id
          JOIN permissions p ON p.id = rp.permission_id WHERE ur.user_id = $1",
     )
-    .bind(id)
+    .bind(id.to_string())
     .fetch_all(pool)
     .await?;
     Ok(CurrentUser {

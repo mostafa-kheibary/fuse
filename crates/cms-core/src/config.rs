@@ -5,8 +5,6 @@ pub struct Config {
     pub database_url: String,
     pub bind_addr: String,
     pub data_dir: PathBuf,
-    pub plugins_dir: PathBuf,
-    pub themes_dir: PathBuf,
     pub admin_dir: PathBuf,
     pub db_max_connections: u32,
     pub session_ttl_hours: i64,
@@ -21,14 +19,13 @@ fn env_or(k: &str, d: &str) -> String {
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
-        let database_url = std::env::var("DATABASE_URL")
-            .map_err(|_| anyhow::anyhow!("DATABASE_URL is required"))?;
+        let data_dir = env_or("DATA_DIR", "./data");
+        // SQLite in the data directory unless DATABASE_URL names another database.
+        let database_url = env_or("DATABASE_URL", &format!("sqlite://{data_dir}/fuse.db"));
         Ok(Self {
             database_url,
             bind_addr: env_or("BIND_ADDR", "0.0.0.0:3000"),
-            data_dir: env_or("DATA_DIR", "./data").into(),
-            plugins_dir: env_or("PLUGINS_DIR", "./plugins").into(),
-            themes_dir: env_or("THEMES_DIR", "./themes").into(),
+            data_dir: data_dir.into(),
             admin_dir: env_or("ADMIN_DIR", "./admin/dist").into(),
             db_max_connections: env_or("DB_MAX_CONNECTIONS", "10").parse().unwrap_or(10),
             session_ttl_hours: env_or("SESSION_TTL_HOURS", "168").parse().unwrap_or(168),
@@ -44,8 +41,6 @@ impl Config {
             database_url: url.into(),
             bind_addr: "0.0.0.0:3000".into(),
             data_dir: "./data".into(),
-            plugins_dir: "./plugins".into(),
-            themes_dir: "./themes".into(),
             admin_dir: "./admin/dist".into(),
             db_max_connections: 5,
             session_ttl_hours: 168,
@@ -57,5 +52,20 @@ impl Config {
 
     pub fn media_dir(&self) -> PathBuf {
         self.data_dir.join("media")
+    }
+
+    /// Installed plugins, one directory per id. Owned by the server (filled by uploads).
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.data_dir.join("plugins")
+    }
+
+    /// Installed themes, one directory per id. Owned by the server (filled by uploads).
+    pub fn themes_dir(&self) -> PathBuf {
+        self.data_dir.join("themes")
+    }
+
+    /// Scratch space for uploads; on the same filesystem as the plugin and theme dirs so installs are a rename.
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.data_dir.join("tmp")
     }
 }

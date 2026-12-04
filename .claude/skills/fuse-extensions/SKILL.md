@@ -11,8 +11,8 @@ Never add app-specific features to `crates/`. This repo is the core only: it shi
 
 Source of truth, read these before guessing an API:
 - `types/*.lua` – LuaLS signatures for the whole `cms` API (`cms.routes.lua`, `cms.db.lua`, ...)
-- `docs/plugin-api.md`, `docs/themes.md`, `CONTRACT.md`
-- `crates/cms-plugins/src/api.rs` (real Lua API), `crates/cms-themes/src/` (theme engine), `themes-tooling/packages/theme/index.js` (`@cms/theme`)
+- `docs/plugin-api.md`, `docs/themes.md`, `docs/contract.md`
+- `crates/cms-plugins/src/api.rs` (real Lua API), `crates/cms-themes/src/` (theme engine), `packages/theme/index.js` (`@fuse-cms/theme`)
 
 ## Plugins
 
@@ -24,6 +24,7 @@ Layout: `plugins/<id>/{plugin.json, main.lua, migrations/NNN_name.sql, assets/ad
 
 Rules that bite:
 - Tables must be named `plugin_<id>_<name>` (migrations and entities); `id`, `created_at`, `updated_at` are automatic for entities.
+- The database is SQLite by default or PostgreSQL (`DATABASE_URL`). Migration SQL must be portable: TEXT for ids, timestamps and JSON, BIGINT for integers and booleans (0/1), no `now()`/`gen_random_uuid()`/`jsonb`; the plugin supplies ids and timestamps. Rules and helpers: `crates/cms-core/src/db.rs`.
 - Routes mount at `/api/p/<id>/...` (a leading `/api` in the path is stripped). **Routes are public unless you pass `permission` or `auth`.**
   Signature: `cms.routes.post(path, handler, { permission = "x.manage" })` (options may also come before the handler). Always protect writes and admin reads.
 - Never trust client prices/ids: re-read from the DB in handlers. Money as integer cents.
@@ -35,7 +36,7 @@ Rules that bite:
 - Lifecycle hooks on the global `plugin` table: `install activate deactivate upgrade(prev) uninstall`. Make seeding idempotent. Deactivation keeps data.
 
 Admin UI: register with `cms.admin.register_navigation{label,href,icon,group,permission}`, `register_page{id,title,path,component="<id>:<Name>",permission}`, `register_widget{...}`, `cms.ui.register_component{id,source}`.
-The admin loads `/plugin-assets/<id>/admin/<Name>.js` (served from `plugins/<id>/assets/`). The module must `export default function mount(el, { api, notify, user, can }) { ...; return { destroy() {} } }`.
+The admin loads `/plugin-assets/<id>/admin/<Name>.js` (served from the installed copy's `assets/`, in `DATA_DIR/plugins/<id>/`). The module must `export default function mount(el, { api, notify, user, can }) { ...; return { destroy() {} } }`.
 `api.get/post/put/delete(path, body)` call `/api/p/<id>/<path>` with the user's session. Ship a pre-built plain ES module; Svelte sources in `src/admin/` are optional.
 
 Workflow:
@@ -44,20 +45,23 @@ cargo build -p cms-cli                         # produces ./target/debug/cms
 ./target/debug/cms plugin create <id> --template <basic|entity|api|admin-dashboard|content-type|worker|fullstack-svelte>
 ./target/debug/cms plugin validate <id>        # manifest, Lua syntax, permissions, table names
 ./target/debug/cms plugin test <id>            # runs tests/*.lua against a mock cms
+./target/debug/cms plugin install plugins/<id>  # upload to the running server (CMS_URL, CMS_EMAIL, CMS_PASSWORD)
 ```
-Activate via admin UI or `POST /api/v1/plugins/<id>/activate` (needs `plugins.manage`; `POST /api/v1/plugins/rescan` after adding a directory).
+The server only runs what was uploaded to it (a .zip or .tar.gz, not RAR; stored in `DATA_DIR/plugins/<id>`): upload with `cms plugin install`, the admin (Plugins → Upload plugin) or `POST /api/v1/plugins/install` (multipart field `file`). Uploading the same id again upgrades it. `cms dev` uploads `./plugins` and `./themes` and re-uploads on change.
+Activate via admin UI or `POST /api/v1/plugins/<id>/activate` (needs `plugins.manage`).
 Plugin unit tests use the mock in `crates/cms-cli/src/mock_cms.lua`; real behaviour needs a running stack, so also hit the routes with curl.
 
 ## Themes
 
 Layout: `themes/<id>/{theme.json, src/layouts/MainLayout.svelte, src/pages/<Page>.svelte, src/components/, src/styles/app.css, assets/}`.
-Build: `node themes-tooling/build.mjs themes/<id>` (run `npm install` in `themes-tooling/` once) → `dist/server`, `dist/client`, `dist/assets`, `dist/fields.json`.
+Build: `node packages/theme-tooling/build.mjs themes/<id>` (run `npm install` at the repo root once) → `dist/server`, `dist/client`, `dist/assets`, `dist/fields.json`.
+Install with `cms theme install themes/<id>` (or Themes → Upload theme, or `POST /api/v1/themes/install`); the server builds an uploaded theme that has no `dist/build.json` and stores it in `DATA_DIR/themes/<id>`.
 **A theme must be built before activation**; activate with the admin UI, `cms theme activate <id>` or `POST /api/v1/themes/<id>/activate`.
 
 `theme.json`: `id, name, version, stylesheets[], notFound, routes:[{ "pattern": "/product/:slug", "page": "Product", "static": false, "preload": [...] }]`.
 Most specific route wins. `preload` entries (`{op, type, slug, opts}`) seed data so SSR needs no extra pass.
 
-Data (`import { cms } from "@cms/theme"`), all synchronous inside components (Svelte SSR is sync):
+Data (`import { cms } from "@fuse-cms/theme"`), all synchronous inside components (Svelte SSR is sync):
 - `cms.content.list(type, {limit, offset, category, tag, sort})`, `.get(type, slug)`, `.search(text)`, `.categories()`, `.tags()`
 - `cms.data("plugin:<id>/<route>", params)` → anonymous GET `/api/p/<id>/<route>?params` (public plugin routes only; returns `null` on failure, so always guard)
 - `cms.site()`, `cms.request()`, `cms.user()`, `cms.response.status(404)`, `cms.response.redirect(url, code)`
@@ -76,9 +80,9 @@ Editing flow: `GET /api/v1/theme-editor/fields`, `PUT /draft {values}`, `POST /p
 ## Running and verifying
 
 ```bash
-docker compose up -d --build      # image builds admin, all themes and the server; plugins/ is bind-mounted, themes/ is baked in
+docker compose up -d --build      # image builds the admin and the server; ./data holds the database and installed plugins/themes
 ```
-- After changing a theme in Docker, rebuild the image (themes are compiled during the image build).
+- Plugins and themes are not part of the image: upload them to the running container (`CMS_URL=http://localhost:3000 cms plugin install ...`).
 - Auth for scripted checks: `POST /api/v1/auth/login {email,password}` → `token`, then `Authorization: Bearer <token>`. The first registered user becomes administrator.
 - Verify end to end: activate plugin, activate theme, load pages with curl, exercise plugin routes anonymously AND authenticated (anonymous writes must be 401).
 - `cargo test --workspace` must keep passing.

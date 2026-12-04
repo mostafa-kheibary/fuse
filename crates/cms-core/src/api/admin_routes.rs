@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::{self, CurrentUser, OptionalUser};
+use crate::db::{self, Pool};
 use crate::{audit, permissions, roles, settings, AppState, Error, Result};
 
 pub fn routes() -> Router<AppState> {
@@ -31,25 +32,47 @@ struct Page {
     offset: Option<i64>,
 }
 
-const USER_SEL: &str = "SELECT jsonb_build_object('id',u.id,'email',u.email,'display_name',u.display_name,'active',u.active,
-  'created_at',u.created_at,'roles',COALESCE((SELECT jsonb_agg(r.name ORDER BY r.name) FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id),'[]'::jsonb)) FROM users u";
+const USER_SEL: &str = "SELECT u.id, u.email, u.display_name, u.active, u.created_at FROM users u";
+
+/// User rows as JSON, each with its `roles` (names, sorted).
+async fn users_json(pool: &Pool, rows: &[db::Row]) -> Result<Vec<Value>> {
+    let mut users = db::rows_to_json(rows, &[], &["active"]);
+    if users.is_empty() {
+        return Ok(users);
+    }
+    let ids: Vec<String> = users.iter().map(|v| v["id"].as_str().unwrap_or_default().to_string()).collect();
+    let sql = format!(
+        "SELECT ur.user_id, r.name FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id IN ({}) ORDER BY r.name",
+        db::placeholders(1, ids.len())
+    );
+    let mut q = sqlx::query_as(&sql);
+    for id in &ids {
+        q = q.bind(id.to_string());
+    }
+    let links: Vec<(String, String)> = q.fetch_all(pool).await?;
+    for (user, id) in users.iter_mut().zip(&ids) {
+        let names: Vec<&str> = links.iter().filter(|(uid, _)| uid == id).map(|(_, name)| name.as_str()).collect();
+        user["roles"] = json!(names);
+    }
+    Ok(users)
+}
 
 async fn list_users(State(st): State<AppState>, u: CurrentUser, Query(p): Query<Page>) -> Result<Json<Value>> {
     u.require("users.read")?;
-    let rows: Vec<(Value,)> = sqlx::query_as(&format!("{USER_SEL} ORDER BY u.created_at LIMIT $1 OFFSET $2"))
+    let rows = sqlx::query(&format!("{USER_SEL} ORDER BY u.created_at LIMIT $1 OFFSET $2"))
         .bind(p.limit.unwrap_or(50).clamp(1, 200))
         .bind(p.offset.unwrap_or(0).max(0))
         .fetch_all(&st.pool)
         .await?;
-    Ok(Json(Value::Array(rows.into_iter().map(|r| r.0).collect())))
+    Ok(Json(Value::Array(users_json(&st.pool, &rows).await?)))
 }
 
 async fn get_user(State(st): State<AppState>, u: CurrentUser, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     if u.id != id {
         u.require("users.read")?;
     }
-    let r: Option<(Value,)> = sqlx::query_as(&format!("{USER_SEL} WHERE u.id=$1")).bind(id).fetch_optional(&st.pool).await?;
-    r.map(|r| Json(r.0)).ok_or_else(|| Error::NotFound("user".into()))
+    let rows = sqlx::query(&format!("{USER_SEL} WHERE u.id=$1")).bind(id.to_string()).fetch_all(&st.pool).await?;
+    users_json(&st.pool, &rows).await?.pop().map(Json).ok_or_else(|| Error::NotFound("user".into()))
 }
 
 #[derive(Deserialize)]
@@ -64,11 +87,14 @@ async fn create_user(State(st): State<AppState>, u: CurrentUser, Json(b): Json<N
     u.require("users.write")?;
     super::auth_routes::validate_credentials(&b.email, &b.password)?;
     let hash = auth::hash_password(&b.password).await?;
-    let (id,): (Uuid,) = sqlx::query_as("INSERT INTO users (email, display_name, password_hash) VALUES ($1,$2,$3) RETURNING id")
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$5)")
+        .bind(id.to_string())
         .bind(b.email.trim())
         .bind(b.display_name.clone().unwrap_or_default())
         .bind(hash)
-        .fetch_one(&st.pool)
+        .bind(db::now())
+        .execute(&st.pool)
         .await?;
     for r in b.roles.unwrap_or_default() {
         roles::assign(&st.pool, id, &r).await?;
@@ -102,20 +128,21 @@ async fn update_user(State(st): State<AppState>, u: CurrentUser, Path(id): Path<
     };
     let r = sqlx::query(
         "UPDATE users SET email=COALESCE($2,email), display_name=COALESCE($3,display_name), active=COALESCE($4,active),
-           password_hash=COALESCE($5,password_hash), updated_at=now() WHERE id=$1",
+           password_hash=COALESCE($5,password_hash), updated_at=$6 WHERE id=$1",
     )
-    .bind(id)
+    .bind(id.to_string())
     .bind(b.email.as_deref())
     .bind(b.display_name.as_deref())
-    .bind(b.active)
+    .bind(b.active.map(db::flag))
     .bind(hash)
+    .bind(db::now())
     .execute(&st.pool)
     .await?;
     if r.rows_affected() == 0 {
         return Err(Error::NotFound("user".into()));
     }
     if b.active == Some(false) {
-        sqlx::query("DELETE FROM sessions WHERE user_id=$1").bind(id).execute(&st.pool).await?;
+        sqlx::query("DELETE FROM sessions WHERE user_id=$1").bind(id.to_string()).execute(&st.pool).await?;
     }
     audit::log(&st.pool, Some(u.id), "user.updated", "user", Some(&id.to_string()), json!({})).await;
     get_user(State(st), u, Path(id)).await
@@ -126,7 +153,7 @@ async fn delete_user(State(st): State<AppState>, u: CurrentUser, Path(id): Path<
     if u.id == id {
         return Err(Error::BadRequest("cannot delete yourself".into()));
     }
-    sqlx::query("DELETE FROM users WHERE id=$1").bind(id).execute(&st.pool).await?;
+    sqlx::query("DELETE FROM users WHERE id=$1").bind(id.to_string()).execute(&st.pool).await?;
     audit::log(&st.pool, Some(u.id), "user.deleted", "user", Some(&id.to_string()), json!({})).await;
     Ok(Json(json!({"ok": true})))
 }
@@ -141,11 +168,11 @@ async fn set_user_roles(State(st): State<AppState>, u: CurrentUser, Path(id): Pa
     if u.id == id && !b.roles.iter().any(|r| r == "administrator") && u.roles.iter().any(|r| r == "administrator") {
         return Err(Error::BadRequest("cannot remove your own administrator role".into()));
     }
-    let mut tx = st.pool.begin().await?;
-    sqlx::query("DELETE FROM user_roles WHERE user_id=$1").bind(id).execute(&mut *tx).await?;
+    let mut tx = db::begin(&st.pool).await?;
+    sqlx::query("DELETE FROM user_roles WHERE user_id=$1").bind(id.to_string()).execute(&mut *tx).await?;
     for r in &b.roles {
         let res = sqlx::query("INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE name=$2")
-            .bind(id)
+            .bind(id.to_string())
             .bind(r)
             .execute(&mut *tx)
             .await?;
@@ -173,10 +200,13 @@ struct RoleBody {
 async fn create_role(State(st): State<AppState>, u: CurrentUser, Json(b): Json<RoleBody>) -> Result<Json<Value>> {
     u.require("roles.manage")?;
     let name = b.name.ok_or_else(|| Error::BadRequest("name required".into()))?;
-    let (id,): (Uuid,) = sqlx::query_as("INSERT INTO roles (name, description) VALUES ($1,$2) RETURNING id")
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO roles (id, name, description, created_at) VALUES ($1,$2,$3,$4)")
+        .bind(id.to_string())
         .bind(&name)
         .bind(b.description.unwrap_or_default())
-        .fetch_one(&st.pool)
+        .bind(db::now())
+        .execute(&st.pool)
         .await?;
     let perms = b.permissions.unwrap_or_default();
     let refs: Vec<&str> = perms.iter().map(|s| s.as_str()).collect();
@@ -187,19 +217,19 @@ async fn create_role(State(st): State<AppState>, u: CurrentUser, Json(b): Json<R
 
 async fn update_role(State(st): State<AppState>, u: CurrentUser, Path(id): Path<Uuid>, Json(b): Json<RoleBody>) -> Result<Json<Value>> {
     u.require("roles.manage")?;
-    let (name,): (String,) = sqlx::query_as("SELECT name FROM roles WHERE id=$1").bind(id).fetch_one(&st.pool).await?;
+    let (name,): (String,) = sqlx::query_as("SELECT name FROM roles WHERE id=$1").bind(id.to_string()).fetch_one(&st.pool).await?;
     if name == "administrator" {
         return Err(Error::BadRequest("the administrator role cannot be modified".into()));
     }
     if let Some(d) = &b.description {
-        sqlx::query("UPDATE roles SET description=$2 WHERE id=$1").bind(id).bind(d).execute(&st.pool).await?;
+        sqlx::query("UPDATE roles SET description=$2 WHERE id=$1").bind(id.to_string()).bind(d).execute(&st.pool).await?;
     }
     if let Some(perms) = &b.permissions {
-        let mut tx = st.pool.begin().await?;
-        sqlx::query("DELETE FROM role_permissions WHERE role_id=$1").bind(id).execute(&mut *tx).await?;
+        let mut tx = db::begin(&st.pool).await?;
+        sqlx::query("DELETE FROM role_permissions WHERE role_id=$1").bind(id.to_string()).execute(&mut *tx).await?;
         for p in perms {
             sqlx::query("INSERT INTO role_permissions (role_id, permission_id) SELECT $1, id FROM permissions WHERE name=$2")
-                .bind(id)
+                .bind(id.to_string())
                 .bind(p)
                 .execute(&mut *tx)
                 .await?;
@@ -212,7 +242,7 @@ async fn update_role(State(st): State<AppState>, u: CurrentUser, Path(id): Path<
 
 async fn delete_role(State(st): State<AppState>, u: CurrentUser, Path(id): Path<Uuid>) -> Result<Json<Value>> {
     u.require("roles.manage")?;
-    let r = sqlx::query("DELETE FROM roles WHERE id=$1 AND NOT system").bind(id).execute(&st.pool).await?;
+    let r = sqlx::query("DELETE FROM roles WHERE id=$1 AND system = 0").bind(id.to_string()).execute(&st.pool).await?;
     if r.rows_affected() == 0 {
         return Err(Error::BadRequest("role not found or is a system role".into()));
     }
@@ -255,32 +285,35 @@ struct AuditQuery {
 
 async fn audit_logs(State(st): State<AppState>, u: CurrentUser, Query(q): Query<AuditQuery>) -> Result<Json<Value>> {
     u.require("audit.read")?;
-    let rows: Vec<(Value,)> = sqlx::query_as(
-        "SELECT jsonb_build_object('id',a.id,'user_id',a.user_id,'user_email',u.email,'action',a.action,'entity',a.entity,
-           'entity_id',a.entity_id,'details',a.details,'created_at',a.created_at)
-         FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id
-         WHERE ($1::text IS NULL OR a.action LIKE $1 || '%') ORDER BY a.id DESC LIMIT $2 OFFSET $3",
-    )
-    .bind(q.action.as_deref())
-    .bind(q.limit.unwrap_or(100).clamp(1, 500))
-    .bind(q.offset.unwrap_or(0).max(0))
-    .fetch_all(&st.pool)
-    .await?;
-    Ok(Json(Value::Array(rows.into_iter().map(|r| r.0).collect())))
+    const SEL: &str = "SELECT a.id, a.user_id, u.email AS user_email, a.action, a.entity, a.entity_id, a.details, a.created_at
+         FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id";
+    const ORDER: &str = "ORDER BY a.created_at DESC, a.id DESC";
+    let (limit, offset) = (q.limit.unwrap_or(100).clamp(1, 500), q.offset.unwrap_or(0).max(0));
+    let rows = match q.action.as_deref() {
+        Some(action) => {
+            sqlx::query(&format!("{SEL} WHERE a.action LIKE $1 {ORDER} LIMIT $2 OFFSET $3"))
+                .bind(format!("{action}%"))
+                .bind(limit)
+                .bind(offset)
+                .fetch_all(&st.pool)
+                .await?
+        }
+        None => sqlx::query(&format!("{SEL} {ORDER} LIMIT $1 OFFSET $2")).bind(limit).bind(offset).fetch_all(&st.pool).await?,
+    };
+    Ok(Json(Value::Array(db::rows_to_json(&rows, &["details"], &[]))))
 }
 
 async fn list_jobs(State(st): State<AppState>, u: CurrentUser, Query(p): Query<Page>) -> Result<Json<Value>> {
     u.require("jobs.manage")?;
-    let rows: Vec<(Value,)> = sqlx::query_as(
-        "SELECT jsonb_build_object('id',id,'kind',kind,'plugin_id',plugin_id,'status',status,'run_at',run_at,'attempts',attempts,
-           'max_attempts',max_attempts,'last_error',last_error,'created_at',created_at,'finished_at',finished_at)
+    let rows = sqlx::query(
+        "SELECT id, kind, plugin_id, status, run_at, attempts, max_attempts, last_error, created_at, finished_at
          FROM jobs ORDER BY created_at DESC LIMIT $1 OFFSET $2",
     )
     .bind(p.limit.unwrap_or(100).clamp(1, 500))
     .bind(p.offset.unwrap_or(0).max(0))
     .fetch_all(&st.pool)
     .await?;
-    Ok(Json(Value::Array(rows.into_iter().map(|r| r.0).collect())))
+    Ok(Json(Value::Array(db::rows_to_json(&rows, &[], &[]))))
 }
 
 async fn cancel_job(State(st): State<AppState>, u: CurrentUser, Path(id): Path<Uuid>) -> Result<Json<Value>> {
