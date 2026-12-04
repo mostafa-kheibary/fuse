@@ -4,7 +4,7 @@
 # mount a volume there.
 
 # ---- admin UI (apps/admin -> static files) ----
-FROM node:22-slim AS admin
+FROM node:26-slim AS admin
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/admin/package.json apps/admin/
@@ -14,7 +14,7 @@ COPY apps/admin apps/admin
 RUN npm run build:admin
 
 # ---- theme tooling with production dependencies only (used by the server at runtime) ----
-FROM node:22-slim AS tooling
+FROM node:26-slim AS tooling
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/admin/package.json apps/admin/
