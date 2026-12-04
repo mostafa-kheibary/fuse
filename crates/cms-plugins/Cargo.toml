@@ -1,0 +1,23 @@
+[package]
+name = "cms-plugins"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cms-core = { path = "../cms-core" }
+axum = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+uuid = { workspace = true }
+mlua = { version = "0.10", features = ["lua54", "vendored", "serialize", "send"] }
+cron = "0.12"
+regex = "1"
+sha2 = "0.10"
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

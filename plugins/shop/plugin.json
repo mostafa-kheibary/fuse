@@ -1,0 +1,18 @@
+{
+  "id": "shop",
+  "name": "Shop",
+  "version": "1.0.0",
+  "description": "E-commerce: products, categories, coupons, orders and a public storefront API (pay on delivery).",
+  "main": "main.lua",
+  "runtime": { "lua": "5.4" },
+  "dependencies": [],
+  "permissions": [
+    "database.read",
+    "database.write",
+    "routes.register",
+    "admin.register",
+    "events.emit",
+    "jobs.register"
+  ],
+  "frontend": { "components": true, "framework": "svelte" }
+}

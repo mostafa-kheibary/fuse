@@ -1,0 +1,23 @@
+[package]
+name = "cms-server"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "cms-server"
+path = "src/main.rs"
+
+[dependencies]
+cms-core = { path = "../cms-core" }
+cms-plugins = { path = "../cms-plugins", optional = true }
+cms-themes = { path = "../cms-themes", optional = true }
+axum = { workspace = true }
+tokio = { workspace = true }
+tower-http = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+
+[features]
+default = ["plugins", "themes"]
+plugins = ["dep:cms-plugins"]
+themes = ["dep:cms-themes"]

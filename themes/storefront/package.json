@@ -1,0 +1,7 @@
+{
+  "name": "fuse-theme-storefront",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node ../../themes-tooling/build.mjs ." }
+}

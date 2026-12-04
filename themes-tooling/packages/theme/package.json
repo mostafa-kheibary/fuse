@@ -1,0 +1,8 @@
+{
+  "name": "@cms/theme",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "index.js",
+  "exports": { ".": "./index.js" },
+  "description": "Runtime API for Fuse themes: cms.field, cms.content, cms.site, cms.response"
+}

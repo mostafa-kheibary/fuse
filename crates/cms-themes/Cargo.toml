@@ -1,0 +1,18 @@
+[package]
+name = "cms-themes"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cms-core = { path = "../cms-core" }
+axum = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

@@ -1,0 +1,9 @@
+{
+  "name": "@cms/themes-tooling",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "cms-theme-build": "./build.mjs" },
+  "scripts": { "build:storefront": "node build.mjs ../themes/storefront" },
+  "dependencies": { "esbuild": "^0.25.0", "svelte": "^5.0.0" }
+}

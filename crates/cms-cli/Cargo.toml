@@ -1,0 +1,19 @@
+[package]
+name = "cms-cli"
+version.workspace = true
+edition.workspace = true
+description = "Fuse CMS developer CLI (`cms`)"
+
+[[bin]]
+name = "cms"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+mlua = { version = "0.10", features = ["lua54", "vendored", "send"] }
+ureq = { version = "2", features = ["json"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+walkdir = "2"
