@@ -38,7 +38,6 @@ cms plugin test notes
 cms plugin activate notes        # server reads PLUGINS_DIR; approve requested permissions in the admin
 curl localhost:3000/api/p/notes/items
 ```
-Try the reference plugin: `cms plugin validate shop && cms plugin test shop`.
 
 ## Editor setup
 `.luarc.json` + `types/*.lua` give VS Code (Lua language server) autocomplete for the `cms` API.

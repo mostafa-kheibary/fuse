@@ -3,3 +3,5 @@ build
 dist
 tmp
 node_modules
+target/
+data/

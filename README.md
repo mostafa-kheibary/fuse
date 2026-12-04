@@ -31,8 +31,7 @@ Admin UI: `http://localhost:3000/admin`. Health: `/healthz`.
 | `crates/cms-server` | server binary composing everything |
 | `crates/cms-cli` | the `cms` CLI |
 | `admin/` | Svelte admin SPA |
-| `themes/`, `themes-tooling/` | themes and their build tooling |
-| `plugins/` | `shop` (reference e-commerce plugin) |
+| `themes-tooling/` | theme build tooling |
 | `types/`, `.luarc.json` | Lua language-server definitions for the `cms` API |
 | `docs/` | documentation |
 

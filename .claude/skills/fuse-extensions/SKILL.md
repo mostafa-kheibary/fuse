@@ -7,7 +7,7 @@ description: How to write plugins (Lua + Svelte admin UI) and themes (Svelte SSR
 
 Fuse core is app-agnostic. Application features are **plugins** (backend in Lua 5.4, admin UI in Svelte);
 the public site is a **theme** (Svelte 5, compiled ahead of time, SSR'd by a Node worker).
-Never add app-specific features to `crates/`. Reference implementations: `plugins/shop` and `themes/storefront`.
+Never add app-specific features to `crates/`. This repo is the core only: it ships no plugins or themes; scaffold new ones with `cms plugin create` / `cms theme create`.
 
 Source of truth, read these before guessing an API:
 - `types/*.lua` – LuaLS signatures for the whole `cms` API (`cms.routes.lua`, `cms.db.lua`, ...)

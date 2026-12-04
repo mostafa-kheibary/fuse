@@ -3,17 +3,17 @@
 A theme is a Svelte application compiled ahead of time and rendered server-side.
 
 ```
-themes/storefront/
+themes/<name>/
   theme.json  package.json
-  src/pages/*.svelte  (Home, Shop, Product, Cart, Checkout, Order, ...)
+  src/pages/*.svelte  (Home, Page, Article, NotFound, ...)
   src/components/ src/lib/
   src/styles/app.css  assets/
 ```
 
 ```bash
-cms theme create storefront
-cms theme build storefront     # node themes-tooling/build.mjs themes/storefront
-cms theme activate storefront
+cms theme create mytheme
+cms theme build mytheme        # node themes-tooling/build.mjs themes/mytheme
+cms theme activate mytheme
 ```
 
 `cms theme build` writes `dist/server/*.js` (SSR), `dist/client/*.js` (hydration), `dist/assets`, `dist/fields.json`
@@ -43,4 +43,4 @@ Keep pages SSR-safe (no `window` at module scope); put styles in `src/styles`; o
 
 ## Plugin data
 `cms.data("plugin:<id>/<route>", params)` calls the plugin's public route `GET /api/p/<id>/<route>` (null on failure).
-The `storefront` theme (for the `shop` plugin) falls back to client-side fetching when server data is null.
+Themes can fall back to client-side fetching when server data is null.

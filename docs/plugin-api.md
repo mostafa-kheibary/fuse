@@ -58,11 +58,11 @@ Svelte sources in `src/admin/` are compiled at install/build time. Each componen
 `assets/admin/<Name>.js` with `export default function mount(target, { api }) -> { destroy() }`, so plugins work
 without a build step. `api` is the host-provided client: `get/post/put/delete(path, body)` (cookies and permissions
 applied by the server) and `notify(message, kind)`. Components never receive DB handles.
-The page `component = "shop:Products"` resolves to plugin `shop`, component `Products`.
+The page `component = "notes:Items"` resolves to plugin `notes`, component `Items`.
 
 ## Migrations
 `migrations/NNN_name.sql`, applied in order, tracked in `plugin_migrations`. `cms plugin validate` rejects
 tables not named `plugin_<id>_*`.
 
 ## Testing
-See [getting-started](getting-started.md#plugin-tests). Reference: `plugins/shop/tests`.
+See [getting-started](getting-started.md#plugin-tests).
